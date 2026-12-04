@@ -10,6 +10,7 @@ use App\Http\Controllers\MustahikController;
 use App\Http\Controllers\MuzakkiAccountController;
 use App\Http\Controllers\MuzakkiController;
 use App\Http\Controllers\MuzakkiExportController;
+use App\Http\Controllers\PegawaiController;
 use App\Http\Controllers\PengaturanController;
 use App\Http\Controllers\PengurusController;
 use App\Http\Controllers\ProgramController;
@@ -33,6 +34,7 @@ Route::get('/public/berita/{idOrSlug}', [BeritaController::class, 'publicDetail'
 Route::get('/public/muzakki', [MuzakkiController::class, 'publicList']);
 
 Route::middleware('throttle:20,1')->group(function () {
+    Route::post('/public/pegawai/lookup', [PegawaiController::class, 'publicLookup']);
     Route::post('/public/muzakki/lookup', [MuzakkiController::class, 'publicLookup']);
     Route::post('/public/muzakki/register', [MuzakkiController::class, 'publicRegister']);
     Route::post('/public/zakat-request', [ZakatAgreementController::class, 'publicStore']);

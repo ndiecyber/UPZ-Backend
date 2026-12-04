@@ -2,290 +2,494 @@
 
 namespace Database\Seeders;
 
-use App\Models\Muzakki;
+use App\Models\Pegawai;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\DB;
+use PhpOffice\PhpSpreadsheet\Cell\Cell;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 
 class PegawaiExcelSeeder extends Seeder
 {
     /**
-     * Jalankan proses import data pegawai dari file Excel ke tabel muzakki.
+     * Import data master pegawai UNSIL dari sheet GABUNGAN pada pegawai.xlsx ke tabel pegawai.
+     * Seluruh baris (termasuk yang bertanda Muzakki / Non Muzakki di Excel) di-upsert sebagai data pegawai
+     * untuk kebutuhan isi otomatis formulir pendaftaran Muzakki UNSIL.
      */
     public function run(): void
     {
-        $filePath = base_path('../upz-zakat-frontend/src/assets/data/pegawai.xlsx');
+        $filePath = $this->resolveExcelPath();
 
-        if (!file_exists($filePath)) {
-            $this->command->error("File Excel tidak ditemukan: {$filePath}");
+        if (!$filePath) {
+            $this->command?->error('File Excel pegawai.xlsx tidak ditemukan.');
             return;
         }
 
         $spreadsheet = IOFactory::load($filePath);
-        $sheet = $spreadsheet->getSheetByName('Data Pegawai');
+        $sheet = $spreadsheet->getSheetByName('GABUNGAN');
 
         if (!$sheet) {
-            $this->command->error("Sheet 'Data Pegawai' tidak ditemukan.");
+            $this->command?->error("Sheet 'GABUNGAN' tidak ditemukan di {$filePath}.");
             return;
         }
 
-        $highestRow = $sheet->getHighestRow();
-        $imported = 0;
-        $skipped  = 0;
-
-        for ($row = 2; $row <= $highestRow; $row++) {
-            // Baca NIP sebagai string angka mentah dari cell
-            $nipRaw = $sheet->getCell("A{$row}")->getValue();
-            $nip    = $nipRaw !== null ? number_format((float) $nipRaw, 0, '', '') : null;
-            // Fallback: jika kosong setelah format, gunakan format asli
-            if (empty($nip) && $nipRaw !== null) {
-                $nip = (string) $nipRaw;
+        $highestColIdx = Coordinate::columnIndexFromString($sheet->getHighestColumn());
+        $headerMap = [];
+        for ($c = 1; $c <= $highestColIdx; $c++) {
+            $colLetter = Coordinate::stringFromColumnIndex($c);
+            $headerText = mb_strtolower(trim((string) $sheet->getCell($colLetter . '1')->getFormattedValue()));
+            if ($headerText !== '') {
+                $headerMap[$headerText] = $colLetter;
             }
-
-            $namaRaw = trim($sheet->getCell("B{$row}")->getValue() ?? '');
-            $nama = $this->formatNama($namaRaw);
-            $gajiPokok  = (int) ($sheet->getCell("C{$row}")->getValue() ?? 0);
-            $tunjFung   = (int) ($sheet->getCell("D{$row}")->getValue() ?? 0);
-            $tunjProf   = (int) ($sheet->getCell("E{$row}")->getValue() ?? 0);
-            $tunjJab    = (int) ($sheet->getCell("F{$row}")->getValue() ?? 0);
-            $tunjDosen  = (int) ($sheet->getCell("G{$row}")->getValue() ?? 0);
-            $tunjTukin  = (int) ($sheet->getCell("H{$row}")->getValue() ?? 0);
-            $status     = trim($sheet->getCell("I{$row}")->getValue() ?? '');
-            $totalPeng  = (int) ($sheet->getCell("J{$row}")->getValue() ?? 0);
-
-            // Skip baris kosong
-            if (empty($nama)) {
-                $skipped++;
-                continue;
-            }
-
-            // Bangun kesepakatan_zakat dari komponen penghasilan
-            $kesepakatan = [];
-            if ($gajiPokok > 0) {
-                $kesepakatan[] = ['komponen' => 'Gaji Pokok', 'nominal' => $gajiPokok, 'zakat' => round($gajiPokok * 0.025)];
-            }
-            if ($tunjFung > 0) {
-                $kesepakatan[] = ['komponen' => 'Tunjangan Fungsional', 'nominal' => $tunjFung, 'zakat' => round($tunjFung * 0.025)];
-            }
-            if ($tunjProf > 0) {
-                $kesepakatan[] = ['komponen' => 'Tunjangan Profesi', 'nominal' => $tunjProf, 'zakat' => round($tunjProf * 0.025)];
-            }
-            if ($tunjJab > 0) {
-                $kesepakatan[] = ['komponen' => 'Tunjangan Jabatan Struktural', 'nominal' => $tunjJab, 'zakat' => round($tunjJab * 0.025)];
-            }
-            if ($tunjDosen > 0) {
-                $kesepakatan[] = ['komponen' => 'Tunjangan Dosen Tugas Tambahan', 'nominal' => $tunjDosen, 'zakat' => round($tunjDosen * 0.025)];
-            }
-            if ($tunjTukin > 0) {
-                $kesepakatan[] = ['komponen' => 'Tunjangan Kinerja (Tukin)', 'nominal' => $tunjTukin, 'zakat' => round($tunjTukin * 0.025)];
-            }
-
-            $totalZakat = array_sum(array_column($kesepakatan, 'zakat'));
-
-            // Tentukan pekerjaan dari gelar di nama
-            $pekerjaan = $this->detectPekerjaan($nama);
-
-            // Tentukan tipe: Muzakki = terdaftar, Non Muzakki = juga dimasukkan sebagai terdaftar
-            Muzakki::updateOrCreate(
-                ['nama' => $nama],
-                [
-                    'nama'              => $nama,
-                    'nik'               => null,
-                    'nip'               => $nip,
-                    'jenis_kelamin'     => null,
-                    'tempat_lahir'      => null,
-                    'tanggal_lahir'     => null,
-                    'pekerjaan'         => $pekerjaan,
-                    'alamat_lengkap'    => null,
-                    'email'             => null,
-                    'no_hp'             => null,
-                    'kategori'          => 'Dosen & Staf UNSIL',
-                    'unit_kerja'        => 'Civitas Akademika UNSIL',
-                    'jenis_zakat'       => $status === 'Muzakki' ? 'Zakat Penghasilan' : null,
-                    'frekuensi'         => $status === 'Muzakki' ? 'bulanan' : null,
-                    'nominal'           => $status === 'Muzakki' ? $totalZakat : null,
-                    'metode_pembayaran' => $status === 'Muzakki' ? 'Potong Gaji' : null,
-                    'pilihan_bank'      => null,
-                    'pilihan_ewallet'   => null,
-                    'kesepakatan_zakat' => $status === 'Muzakki' ? $kesepakatan : null,
-                    'tipe_muzakki'      => 'terdaftar',
-                ]
-            );
-
-            $imported++;
         }
 
-        $this->command->info("Import selesai: {$imported} pegawai dimasukkan, {$skipped} baris dilewati.");
+        $col = fn (string $name, ?string $fallback = null): ?string => $headerMap[mb_strtolower($name)] ?? $fallback;
+
+        $colNip        = $col('NIP', 'B');
+        $colNama       = $col('Nama', 'C');
+        $colStatusKeg  = $col('Status Kepegawaian', 'D');
+        $colKategori   = $col('Kategori', 'E');
+        $colFakultas   = $col('Fakultas', 'F');
+        $colKodeFak    = $col('Kode Fakultas', 'G');
+        $colUnit       = $col('Unit Kerja / Penempatan', 'H');
+        $colJafung     = $col('Jabatan Fungsional (Dosen)', 'I');
+        $colJabSek     = $col('Jabatan Sekarang (Dosen)', 'J');
+        $colJabAsn     = $col('Jabatan ASN (Tendik)', 'K');
+        $colPangkat    = $col('Pangkat', 'L');
+        $colGolongan   = $col('Golongan / Ruang', 'M');
+        $colNidn       = $col('NIDN', 'P');
+        $colJk         = $col('Jenis Kelamin', 'Q');
+        $colTempatLhr  = $col('Tempat Lahir', 'R');
+        $colTglLhr     = $col('Tanggal Lahir', 'S');
+        $colNoHp       = $col('No. HP / Telp', 'U');
+        $colNpwp       = $col('NPWP', 'V');
+        $colNik        = $col('No. KTP', 'W');
+        $colAlamat     = $col('Alamat', 'X');
+        $colRtRw       = $col('RT/RW', 'Y');
+        $colKelurahan  = $col('Kelurahan', 'Z');
+        $colKecamatan  = $col('Kecamatan', 'AA');
+        $colKota       = $col('Kota / Kab.', 'AB');
+        $colKodePos    = $col('Kode Pos', 'AC');
+        $colEmail      = $col('Email');
+        $colGajiPokok  = $col('Gaji Pokok', 'BC');
+        $colTunjFung   = $col('Tunjangan Fungsional', 'BD');
+        $colTunjProf   = $col('Tunjangan Profesi', 'BE');
+        $colTunjJab    = $col('Tunjangan Jabatan Struktural', 'BF');
+        $colTunjDosen  = $col('Tunjangan Dosen Tugas Tambahan', 'BG');
+        $colTunjTukin  = $col('Tunjangan Kinerja (Tukin)', 'BH');
+        $colTotalPeng  = $col('Total Penghasilan', 'BI');
+
+        $highestRow = $sheet->getHighestRow();
+        $imported = 0;
+        $skipped = 0;
+
+        $readText = function (?string $columnLetter, int $row) use ($sheet): string {
+            if (!$columnLetter) {
+                return '';
+            }
+            $val = $sheet->getCell($columnLetter . $row)->getValue();
+            if ($val === null) {
+                return '';
+            }
+            return trim(preg_replace('/\s+/u', ' ', (string) $val) ?? '');
+        };
+
+        $readInt = function (?string $columnLetter, int $row) use ($sheet): int {
+            if (!$columnLetter) {
+                return 0;
+            }
+            $cell = $sheet->getCell($columnLetter . $row);
+            $raw = $cell->getDataType() === 'f' ? $cell->getCalculatedValue() : $cell->getValue();
+            if ($raw === null || $raw === '') {
+                return 0;
+            }
+            if (is_numeric($raw)) {
+                return (int) round((float) $raw);
+            }
+            $digits = preg_replace('/[^\d\-]/', '', (string) $raw);
+            return $digits !== '' ? (int) $digits : 0;
+        };
+
+        DB::transaction(function () use (
+            $highestRow,
+            $sheet,
+            $readText,
+            $readInt,
+            $colNip,
+            $colNama,
+            $colStatusKeg,
+            $colKategori,
+            $colFakultas,
+            $colKodeFak,
+            $colUnit,
+            $colJafung,
+            $colJabSek,
+            $colJabAsn,
+            $colPangkat,
+            $colGolongan,
+            $colNidn,
+            $colJk,
+            $colTempatLhr,
+            $colTglLhr,
+            $colNoHp,
+            $colNpwp,
+            $colNik,
+            $colAlamat,
+            $colRtRw,
+            $colKelurahan,
+            $colKecamatan,
+            $colKota,
+            $colKodePos,
+            $colEmail,
+            $colGajiPokok,
+            $colTunjFung,
+            $colTunjProf,
+            $colTunjJab,
+            $colTunjDosen,
+            $colTunjTukin,
+            $colTotalPeng,
+            &$imported,
+            &$skipped
+        ) {
+            for ($row = 2; $row <= $highestRow; $row++) {
+                $namaRaw = $readText($colNama, $row);
+                if ($namaRaw === '') {
+                    $skipped++;
+                    continue;
+                }
+
+                $nama = $this->formatNama($namaRaw);
+                $nip = $this->cleanNip($readText($colNip, $row));
+                $nik = $this->cleanNik($readText($colNik, $row));
+
+                $kategori = $readText($colKategori, $row) ?: null;
+                $kodeFakultas = $readText($colKodeFak, $row) ?: null;
+                $fakultas = $this->normalizeFakultas($readText($colFakultas, $row), $kodeFakultas);
+                $unitKerja = $readText($colUnit, $row) ?: null;
+
+                $jabatanSekarang = $readText($colJabSek, $row);
+                $jabatanFungsional = $readText($colJafung, $row);
+                $jabatanAsn = $readText($colJabAsn, $row);
+                $jabatan = $jabatanSekarang ?: ($jabatanFungsional ?: ($jabatanAsn ?: ($kategori ?: null)));
+
+                $pangkat = $readText($colPangkat, $row) ?: null;
+                $golongan = $readText($colGolongan, $row) ?: null;
+                $nidn = $readText($colNidn, $row) ?: null;
+                $jenisKelamin = $this->normalizeJenisKelamin($readText($colJk, $row), $nip);
+                $tempatLahir = $readText($colTempatLhr, $row) ?: null;
+                $tanggalLahir = $this->parseTanggalLahir(
+                    $colTglLhr ? $sheet->getCell($colTglLhr . $row) : null,
+                    $nip
+                );
+
+                $noHp = $this->cleanPhone($readText($colNoHp, $row));
+                $email = $readText($colEmail, $row) ?: null;
+                $npwp = $readText($colNpwp, $row) ?: null;
+                $alamatLengkap = $this->buildAlamat(
+                    $readText($colAlamat, $row),
+                    $readText($colRtRw, $row),
+                    $readText($colKelurahan, $row),
+                    $readText($colKecamatan, $row),
+                    $readText($colKota, $row),
+                    $readText($colKodePos, $row)
+                );
+
+                $gajiPokok = $readInt($colGajiPokok, $row);
+                $tunjFung = $readInt($colTunjFung, $row);
+                $tunjProf = $readInt($colTunjProf, $row);
+                $tunjJab = $readInt($colTunjJab, $row);
+                $tunjDosen = $readInt($colTunjDosen, $row);
+                $tunjTukin = $readInt($colTunjTukin, $row);
+                $totalPeng = $readInt($colTotalPeng, $row);
+                if ($totalPeng === 0) {
+                    $totalPeng = $gajiPokok + $tunjFung + $tunjProf + $tunjJab + $tunjDosen + $tunjTukin;
+                }
+
+                $payload = [
+                    'nip'                            => $nip,
+                    'nik'                            => $nik,
+                    'nama'                           => mb_substr($nama, 0, 150),
+                    'status_kepegawaian'             => $readText($colStatusKeg, $row) ?: null,
+                    'kategori'                       => $kategori,
+                    'fakultas'                       => $fakultas ? mb_substr($fakultas, 0, 150) : null,
+                    'kode_fakultas'                  => $kodeFakultas ? mb_substr($kodeFakultas, 0, 20) : null,
+                    'unit_kerja'                     => $unitKerja ? mb_substr($unitKerja, 0, 255) : null,
+                    'jabatan'                        => $jabatan ? mb_substr($jabatan, 0, 200) : null,
+                    'pangkat'                        => $pangkat ? mb_substr($pangkat, 0, 100) : null,
+                    'golongan'                       => $golongan ? mb_substr($golongan, 0, 50) : null,
+                    'nidn'                           => $nidn ? mb_substr($nidn, 0, 30) : null,
+                    'jenis_kelamin'                  => $jenisKelamin,
+                    'tempat_lahir'                   => $tempatLahir ? mb_substr($tempatLahir, 0, 100) : null,
+                    'tanggal_lahir'                  => $tanggalLahir,
+                    'no_hp'                          => $noHp,
+                    'email'                          => $email ? mb_substr($email, 0, 150) : null,
+                    'npwp'                           => $npwp ? mb_substr($npwp, 0, 40) : null,
+                    'alamat_lengkap'                 => $alamatLengkap,
+                    'gaji_pokok'                     => $gajiPokok,
+                    'tunjangan_fungsional'           => $tunjFung,
+                    'tunjangan_profesi'              => $tunjProf,
+                    'tunjangan_jabatan_struktural'   => $tunjJab,
+                    'tunjangan_dosen_tugas_tambahan' => $tunjDosen,
+                    'tunjangan_kinerja'              => $tunjTukin,
+                    'total_penghasilan'              => $totalPeng,
+                ];
+
+                if ($nip !== null) {
+                    Pegawai::updateOrCreate(['nip' => $nip], $payload);
+                } else {
+                    Pegawai::updateOrCreate(['nama' => $payload['nama'], 'nip' => null], $payload);
+                }
+
+                $imported++;
+            }
+        });
+
+        $this->command?->info("Import tabel pegawai selesai: {$imported} pegawai diproses (upsert), {$skipped} baris dilewati.");
+    }
+
+    private function resolveExcelPath(): ?string
+    {
+        $candidates = array_filter([
+            env('PEGAWAI_EXCEL_PATH'),
+            base_path('../upz-zakat-frontend/src/assets/data/pegawai.xlsx'),
+            storage_path('app/pegawai.xlsx'),
+        ]);
+
+        foreach ($candidates as $path) {
+            if (is_string($path) && is_file($path)) {
+                return $path;
+            }
+        }
+
+        return null;
+    }
+
+    private function cleanNip(string $raw): ?string
+    {
+        $digits = preg_replace('/\D/', '', ltrim($raw, "'"));
+        return $digits !== '' ? mb_substr($digits, 0, 30) : null;
+    }
+
+    private function cleanNik(string $raw): ?string
+    {
+        $digits = preg_replace('/\D/', '', ltrim($raw, "'"));
+        return $digits !== '' ? mb_substr($digits, 0, 30) : null;
+    }
+
+    private function cleanPhone(string $raw): ?string
+    {
+        if ($raw === '' || $raw === '-') {
+            return null;
+        }
+
+        $parts = preg_split('/[\/;,\r\n]+/', $raw) ?: [];
+        foreach ($parts as $part) {
+            $trimmed = trim($part);
+            if ($trimmed === '') {
+                continue;
+            }
+            $cleaned = preg_replace('/[^\d+]/', '', $trimmed) ?? '';
+            if (str_starts_with($cleaned, '+62')) {
+                $cleaned = '0' . substr($cleaned, 3);
+            } elseif (str_starts_with($cleaned, '62') && strlen($cleaned) >= 11) {
+                $cleaned = '0' . substr($cleaned, 2);
+            }
+            $digits = preg_replace('/\D/', '', $cleaned) ?? '';
+            if (strlen($digits) >= 8) {
+                return substr($digits, 0, 25);
+            }
+        }
+
+        return null;
+    }
+
+    private function normalizeJenisKelamin(string $raw, ?string $nip): ?string
+    {
+        $lower = mb_strtolower($raw);
+        if (str_contains($lower, 'laki') || $lower === 'l') {
+            return 'Laki-laki';
+        }
+        if (str_contains($lower, 'perempuan') || str_contains($lower, 'wanita') || $lower === 'p') {
+            return 'Perempuan';
+        }
+
+        // Fallback dari digit ke-15 NIP ASN Indonesia (1 = Laki-laki, 2 = Perempuan)
+        if ($nip !== null && strlen($nip) === 18 && ctype_digit($nip)) {
+            if ($nip[14] === '1') {
+                return 'Laki-laki';
+            }
+            if ($nip[14] === '2') {
+                return 'Perempuan';
+            }
+        }
+
+        return null;
+    }
+
+    private function parseTanggalLahir(?Cell $cell, ?string $nip): ?string
+    {
+        if ($cell !== null) {
+            $raw = $cell->getValue();
+            if ($raw !== null && $raw !== '') {
+                if ($cell->getDataType() === 'n' && is_numeric($raw) && (float) $raw > 1000) {
+                    try {
+                        return ExcelDate::excelToDateTimeObject((float) $raw)->format('Y-m-d');
+                    } catch (\Throwable) {
+                        // Lanjutkan ke fallback
+                    }
+                }
+
+                $text = trim((string) $raw);
+                if ($text !== '' && $text !== '-') {
+                    $bulanId = [
+                        'januari'   => 'January',
+                        'februari'  => 'February',
+                        'pebruari'  => 'February',
+                        'maret'     => 'March',
+                        'april'     => 'April',
+                        'mei'       => 'May',
+                        'juni'      => 'June',
+                        'juli'      => 'July',
+                        'agustus'   => 'August',
+                        'september' => 'September',
+                        'oktober'   => 'October',
+                        'november'  => 'November',
+                        'nopember'  => 'November',
+                        'desember'  => 'December',
+                    ];
+                    $normalized = str_ireplace(array_keys($bulanId), array_values($bulanId), $text);
+                    $ts = strtotime($normalized);
+                    if ($ts !== false) {
+                        $year = (int) date('Y', $ts);
+                        if ($year >= 1930 && $year <= 2015) {
+                            return date('Y-m-d', $ts);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fallback dari 8 digit pertama NIP ASN Indonesia (YYYYMMDD)
+        if ($nip !== null && strlen($nip) === 18 && ctype_digit($nip)) {
+            $y = (int) substr($nip, 0, 4);
+            $m = (int) substr($nip, 4, 2);
+            $d = (int) substr($nip, 6, 2);
+            if ($y >= 1940 && $y <= 2010 && checkdate($m, $d, $y)) {
+                return sprintf('%04d-%02d-%02d', $y, $m, $d);
+            }
+        }
+
+        return null;
+    }
+
+    private function normalizeFakultas(string $fakultasRaw, ?string $kodeFakultas): ?string
+    {
+        $byCode = [
+            'FKIP'  => 'Fakultas Keguruan dan Ilmu Pendidikan (FKIP)',
+            'FEB'   => 'Fakultas Ekonomi dan Bisnis',
+            'FT'    => 'Fakultas Teknik',
+            'FP'    => 'Fakultas Pertanian',
+            'FAI'   => 'Fakultas Agama Islam',
+            'FIK'   => 'Fakultas Ilmu Kesehatan',
+            'FISIP' => 'Fakultas Ilmu Sosial dan Ilmu Politik (FISIP)',
+            'PASCA' => 'Pascasarjana',
+        ];
+
+        $codeKey = strtoupper(trim((string) $kodeFakultas));
+        if ($codeKey !== '' && isset($byCode[$codeKey])) {
+            return $byCode[$codeKey];
+        }
+
+        $clean = trim($fakultasRaw);
+        if ($clean === '') {
+            return null;
+        }
+
+        $lower = mb_strtolower($clean);
+        if (str_contains($lower, 'keguruan')) {
+            return $byCode['FKIP'];
+        }
+        if (str_contains($lower, 'ekonomi')) {
+            return $byCode['FEB'];
+        }
+        if (str_contains($lower, 'sosial dan ilmu politik')) {
+            return $byCode['FISIP'];
+        }
+        if (str_contains($lower, 'pascasarjana')) {
+            return $byCode['PASCA'];
+        }
+
+        return $clean;
+    }
+
+    private function buildAlamat(
+        string $alamat,
+        string $rtRw,
+        string $kelurahan,
+        string $kecamatan,
+        string $kota,
+        string $kodePos
+    ): ?string {
+        $parts = [];
+        if ($alamat !== '' && $alamat !== '-') {
+            $parts[] = $alamat;
+        }
+        if ($rtRw !== '' && $rtRw !== '-') {
+            $parts[] = stripos($rtRw, 'rt') !== false ? $rtRw : "RT/RW {$rtRw}";
+        }
+        if ($kelurahan !== '' && $kelurahan !== '-') {
+            $parts[] = stripos($kelurahan, 'kel') !== false ? $kelurahan : "Kel. {$kelurahan}";
+        }
+        if ($kecamatan !== '' && $kecamatan !== '-') {
+            $parts[] = stripos($kecamatan, 'kec') !== false ? $kecamatan : "Kec. {$kecamatan}";
+        }
+        if ($kota !== '' && $kota !== '-') {
+            $parts[] = $kota;
+        }
+        if ($kodePos !== '' && $kodePos !== '-') {
+            $parts[] = $kodePos;
+        }
+
+        return !empty($parts) ? implode(', ', $parts) : null;
     }
 
     /**
-     * Format nama menjadi Proper Case,
-     * tetapi gelar tetap menggunakan format gelar yang benar.
+     * Rapikan nama: jika seluruh huruf kapital (mis. "AAN KARLAN"), ubah ke Proper Case
+     * sambil mempertahankan penulisan gelar yang sudah benar.
      */
     private function formatNama(string $nama): string
     {
-        $nama = trim($nama);
-
+        $nama = trim(preg_replace('/\s+/u', ' ', $nama) ?? '');
         if ($nama === '') {
             return '';
         }
 
-        // Pisahkan bagian nama dengan bagian gelar setelah koma.
         $parts = array_map('trim', explode(',', $nama));
-
-        // Bagian pertama adalah nama + kemungkinan gelar depan
         $namaUtama = array_shift($parts);
 
-        // Proper Case untuk nama utama
-        $namaUtama = ucwords(strtolower($namaUtama));
+        // Hanya ubah ke Proper Case jika nama utama seluruhnya huruf besar atau seluruhnya huruf kecil
+        if ($namaUtama === mb_strtoupper($namaUtama, 'UTF-8') || $namaUtama === mb_strtolower($namaUtama, 'UTF-8')) {
+            $namaUtama = ucwords(mb_strtolower($namaUtama, 'UTF-8'));
 
-        // Daftar gelar depan yang ingin distandarkan
-        $gelarDepan = [
-            'Prof.'  => 'Prof.',
-            'Dr.'    => 'Dr.',
-            'Drs.'   => 'Drs.',
-            'Dra.'   => 'Dra.',
-            'Ir.'    => 'Ir.',
-            'H.'     => 'H.',
-            'Hj.'    => 'Hj.',
-            'KH.'    => 'KH.',
-        ];
+            $gelarDepan = [
+                'Prof.' => 'Prof.',
+                'Dr.'   => 'Dr.',
+                'Drs.'  => 'Drs.',
+                'Dra.'  => 'Dra.',
+                'Ir.'   => 'Ir.',
+                'H.'    => 'H.',
+                'Hj.'   => 'Hj.',
+                'KH.'   => 'KH.',
+            ];
 
-        // Perbaiki kapitalisasi gelar depan
-        foreach ($gelarDepan as $gelar => $format) {
-            $namaUtama = preg_replace(
-                '/\b' . preg_quote($gelar, '/') . '\b/i',
-                $format,
-                $namaUtama
-            );
-        }
-
-        // Daftar gelar belakang
-        $gelarBelakang = [
-            'S.Pd.'    => 'S.Pd.',
-            'S.Pd'     => 'S.Pd.',
-            'S.T.'     => 'S.T.',
-            'S.T'      => 'S.T.',
-            'S.E.'     => 'S.E.',
-            'S.E'      => 'S.E.',
-            'S.Ag.'    => 'S.Ag.',
-            'S.Ag'     => 'S.Ag.',
-            'S.Sos.'   => 'S.Sos.',
-            'S.Sos'    => 'S.Sos.',
-            'S.Kom.'   => 'S.Kom.',
-            'S.Kom'    => 'S.Kom.',
-            'S.Si.'    => 'S.Si.',
-            'S.Si'     => 'S.Si.',
-            'S.H.'     => 'S.H.',
-            'S.H'      => 'S.H.',
-            'S.KM.'    => 'S.KM.',
-            'S.KM'     => 'S.KM.',
-            'M.Pd.'    => 'M.Pd.',
-            'M.Pd'     => 'M.Pd.',
-            'M.T.'     => 'M.T.',
-            'M.T'      => 'M.T.',
-            'M.Si.'    => 'M.Si.',
-            'M.Si'     => 'M.Si.',
-            'M.Ag.'    => 'M.Ag.',
-            'M.Ag'     => 'M.Ag.',
-            'M.Ak.'    => 'M.Ak.',
-            'M.Ak'     => 'M.Ak.',
-            'M.E.'     => 'M.E.',
-            'M.E'      => 'M.E.',
-            'M.Sc.'    => 'M.Sc.',
-            'M.Sc'     => 'M.Sc.',
-            'M.Kom.'   => 'M.Kom.',
-            'M.Kom'    => 'M.Kom.',
-            'M.Kes.'   => 'M.Kes.',
-            'M.Kes'    => 'M.Kes.',
-            'M.Hum.'   => 'M.Hum.',
-            'M.Hum'    => 'M.Hum.',
-            'M.I.Kom.' => 'M.I.Kom.',
-            'M.I.Kom'  => 'M.I.Kom.',
-            'M.M.'     => 'M.M.',
-            'M.M'      => 'M.M.',
-            'M.S.'     => 'M.S.',
-            'M.S'      => 'M.S.',
-            'Ph.D.'    => 'Ph.D.',
-            'Ph.D'     => 'Ph.D.',
-        ];
-
-        $hasilGelar = [];
-
-        foreach ($parts as $part) {
-            $part = trim($part);
-
-            if ($part === '') {
-                continue;
-            }
-
-            $partUpper = strtoupper($part);
-
-            $found = false;
-
-            foreach ($gelarBelakang as $gelar => $format) {
-                if (strtoupper($gelar) === $partUpper) {
-                    $hasilGelar[] = $format;
-                    $found = true;
-                    break;
-                }
-            }
-
-            // Kalau bukan gelar yang dikenal,
-            // jangan dipaksakan menjadi lowercase.
-            if (!$found) {
-                $hasilGelar[] = $part;
+            foreach ($gelarDepan as $gelar => $format) {
+                $namaUtama = preg_replace('/\b' . preg_quote($gelar, '/') . '/i', $format, $namaUtama) ?? $namaUtama;
             }
         }
 
-        return $namaUtama .
-            (!empty($hasilGelar) ? ', ' . implode(', ', $hasilGelar) : '');
-    }
+        $hasilGelar = array_values(array_filter($parts, fn ($p) => $p !== ''));
 
-    /**
-     * Deteksi pekerjaan berdasarkan gelar di nama.
-     */
-    private function detectPekerjaan(string $nama): string
-    {
-        $gelarDosen = [
-            'Prof.',
-            'Dr.',
-            'Ir.',
-            'Drs.',
-            'Dra.',
-            'M.Pd',
-            'M.T',
-            'M.Si',
-            'M.Ag',
-            'M.Ak',
-            'M.E.',
-            'M.Sc',
-            'M.Kom',
-            'M.Kes',
-            'M.Hum',
-            'M.I.Kom',
-            'S.Pd',
-            'S.T.',
-            'S.E.',
-            'S.Ag',
-            'S.EI',
-            'S.Sos',
-            'S.Kom',
-            'S.Si',
-            'S.H.',
-            'S.Ked',
-            'S.KM',
-            'Ph.D',
-            'MP.',
-            'M.S.',
-            'M.M.',
-        ];
-
-        foreach ($gelarDosen as $gelar) {
-            if (stripos($nama, $gelar) !== false) {
-                return 'Dosen';
-            }
-        }
-
-        return 'Staf';
+        return $namaUtama . (!empty($hasilGelar) ? ', ' . implode(', ', $hasilGelar) : '');
     }
 }
