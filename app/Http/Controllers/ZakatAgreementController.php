@@ -6,6 +6,7 @@ use App\Models\Muzakki;
 use App\Models\ZakatAgreementRequest;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 class ZakatAgreementController extends Controller
 {
@@ -154,7 +155,13 @@ class ZakatAgreementController extends Controller
         ]);
 
         $muzakki = $req->muzakki;
-        if ($muzakki) {
+        if (!$muzakki) {
+            return response()->json([
+                'message' => 'Data muzakki terkait permohonan ini sudah tidak ditemukan.',
+            ], 422);
+        }
+
+        DB::transaction(function () use ($muzakki, $req, $validated, $request) {
             $perubahan = $req->perubahan_diajukan;
             $totalNominal = collect($perubahan)->sum(fn ($item) => Muzakki::extractKesepakatanNominal((array) $item));
 
@@ -163,14 +170,14 @@ class ZakatAgreementController extends Controller
                 'nominal'           => $totalNominal,
                 'jenis_zakat'       => collect($perubahan)->map(fn ($i) => $i['jenis'] ?? ($i['komponen'] ?? 'Zakat'))->implode(', '),
             ]);
-        }
 
-        $req->update([
-            'status'        => 'disetujui',
-            'catatan_admin' => $validated['catatan_admin'] ?? null,
-            'diproses_oleh' => $request->user()->id,
-            'diproses_at'   => now(),
-        ]);
+            $req->update([
+                'status'        => 'disetujui',
+                'catatan_admin' => $validated['catatan_admin'] ?? null,
+                'diproses_oleh' => $request->user()->id,
+                'diproses_at'   => now(),
+            ]);
+        });
 
         Cache::forget('zakat_pending_count');
 

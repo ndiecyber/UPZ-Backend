@@ -7,6 +7,7 @@ use App\Models\Transaksi;
 use App\Models\User;
 use App\Traits\SendsMuzakkiCredentials;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -30,20 +31,21 @@ class MuzakkiAccountController extends Controller
             'unit_kerja' => 'nullable|string|max:200',
         ]);
 
-        // Cek apakah user sudah ada berdasarkan email, NIP, atau no_hp
+        $rawEmail = $validated['email'] ?? null;
+        $emailForAccount = $rawEmail ?: ($validated['noHp'] . '@muzakki.unsil');
+
+        // Cek apakah user sudah ada berdasarkan email (termasuk synthetic email), NIP, atau no_hp
         $existingUser = User::where('nip', $validated['nip'])
             ->orWhere('no_hp', $validated['noHp'])
-            ->when(!empty($validated['email']), fn ($q) => $q->orWhere('email', $validated['email']))
+            ->orWhere('email', $emailForAccount)
             ->first();
 
         if ($existingUser) {
             return response()->json([
                 'success' => false,
                 'message' => 'Akun dengan email, nomor HP, atau NIP ini sudah terdaftar.',
-            ], 400);
+            ], 422);
         }
-
-        $emailForAccount = $validated['email'] ?: ($validated['noHp'] . '@muzakki.unsil');
 
         // Role selalu dikunci ke 'muzakki' — tidak pernah menerima role dari request
         $user = User::create([
@@ -58,17 +60,20 @@ class MuzakkiAccountController extends Controller
             'temp_password'  => null,
         ]);
 
-        $this->sendWhatsAppCredentials(
+        $whatsappSent = $this->sendWhatsAppCredentials(
             $validated['noHp'],
             $validated['nama'],
-            $validated['email'] ?: $validated['noHp'],
+            $rawEmail ?: $validated['noHp'],
             $validated['password']
         );
 
         return response()->json([
-            'success' => true,
-            'message' => 'Akun muzakki berhasil dibuat. Kredensial telah dikirim via WhatsApp.',
-            'user'    => [
+            'success'       => true,
+            'whatsapp_sent' => $whatsappSent,
+            'message'       => $whatsappSent
+                ? 'Akun muzakki berhasil dibuat dan kredensial telah dikirim via WhatsApp.'
+                : 'Akun muzakki berhasil dibuat, namun pengiriman kredensial via WhatsApp gagal. Mohon sampaikan kredensial secara manual atau periksa layanan WhatsApp.',
+            'user'          => [
                 'id'    => $user->id,
                 'name'  => $user->name,
                 'email' => $user->email,
@@ -126,6 +131,7 @@ class MuzakkiAccountController extends Controller
             ],
             'muzakki' => $muzakki ? [
                 'id'                => $muzakki->id,
+                'npwz'              => $muzakki->npwz,
                 'nama'              => $muzakki->nama,
                 'nik'               => $muzakki->nik,
                 'nip'               => $muzakki->nip,
@@ -138,6 +144,7 @@ class MuzakkiAccountController extends Controller
                 'frekuensi'         => $muzakki->frekuensi,
                 'kesepakatan_zakat' => $muzakki->kesepakatan_zakat,
                 'metode_pembayaran' => $muzakki->metode_pembayaran,
+                'created_at'        => $muzakki->created_at?->toISOString(),
             ] : null,
         ]);
     }
@@ -218,7 +225,10 @@ class MuzakkiAccountController extends Controller
                 'unit_kerja' => $user->unit_kerja,
                 'role'       => $user->role,
             ],
-            'muzakki' => $muzakki,
+            'muzakki' => $muzakki ? array_merge($muzakki->toArray(), [
+                'npwz'     => $muzakki->npwz,
+                'kategori' => $muzakki->kategori_label,
+            ]) : null,
         ]);
     }
 
@@ -238,21 +248,25 @@ class MuzakkiAccountController extends Controller
             'pekerjaan'      => 'nullable|string|max:100',
         ]);
 
-        $user->update([
-            'name'  => $validated['name'],
-            'email' => $validated['email'],
-            'no_hp' => $validated['no_hp'] ?? $user->no_hp,
-        ]);
-
-        if ($muzakki) {
-            $muzakki->update([
-                'nama'           => $validated['name'],
-                'email'          => $validated['email'],
-                'no_hp'          => $validated['no_hp'] ?? $muzakki->no_hp,
-                'alamat_lengkap' => $validated['alamat_lengkap'] ?? $muzakki->alamat_lengkap,
-                'pekerjaan'      => $validated['pekerjaan'] ?? $muzakki->pekerjaan,
+        DB::transaction(function () use ($user, $muzakki, $validated) {
+            $user->update([
+                'name'  => $validated['name'],
+                'email' => $validated['email'],
+                'no_hp' => $validated['no_hp'] ?? $user->no_hp,
             ]);
-        }
+
+            if ($muzakki) {
+                $muzakki->update([
+                    'nama'           => $validated['name'],
+                    'email'          => $validated['email'],
+                    'no_hp'          => $validated['no_hp'] ?? $muzakki->no_hp,
+                    'alamat_lengkap' => $validated['alamat_lengkap'] ?? $muzakki->alamat_lengkap,
+                    'pekerjaan'      => $validated['pekerjaan'] ?? $muzakki->pekerjaan,
+                ]);
+            }
+        });
+
+        $freshMuzakki = $muzakki?->fresh();
 
         return response()->json([
             'success' => true,
@@ -266,7 +280,10 @@ class MuzakkiAccountController extends Controller
                 'unit_kerja' => $user->unit_kerja,
                 'role'       => $user->role,
             ],
-            'muzakki' => $muzakki?->fresh(),
+            'muzakki' => $freshMuzakki ? array_merge($freshMuzakki->toArray(), [
+                'npwz'     => $freshMuzakki->npwz,
+                'kategori' => $freshMuzakki->kategori_label,
+            ]) : null,
         ]);
     }
 
@@ -316,6 +333,7 @@ class MuzakkiAccountController extends Controller
                 ],
                 'muzakki' => [
                     'id'                => $muzakki->id,
+                    'npwz'              => $muzakki->npwz,
                     'nama'              => $muzakki->nama,
                     'nik'               => $muzakki->nik,
                     'nip'               => $muzakki->nip,
@@ -331,6 +349,7 @@ class MuzakkiAccountController extends Controller
                     'nominal'           => $muzakki->nominal,
                     'kesepakatan_zakat' => $muzakki->kesepakatan_zakat,
                     'metode_pembayaran' => $muzakki->metode_pembayaran,
+                    'created_at'        => $muzakki->created_at?->toISOString(),
                 ],
                 'stats' => [
                     'total_zakat_tahun_ini' => $totalZakatTahunIni,

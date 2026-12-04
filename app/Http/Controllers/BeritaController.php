@@ -232,9 +232,14 @@ class BeritaController extends Controller
      */
     public function publicDetail($idOrSlug)
     {
+        $raw = (string) $idOrSlug;
         $berita = Berita::where('status', 'published')
-            ->where(function ($q) use ($idOrSlug) {
-                $q->where('id', $idOrSlug)->orWhere('slug', $idOrSlug);
+            ->where(function ($q) use ($raw) {
+                if (ctype_digit($raw)) {
+                    $q->where('id', (int) $raw)->orWhere('slug', $raw);
+                } else {
+                    $q->where('slug', $raw);
+                }
             })
             ->with('author:id,name')
             ->firstOrFail();

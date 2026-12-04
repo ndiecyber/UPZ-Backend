@@ -85,6 +85,15 @@ class Muzakki extends Model
     }
 
     /**
+     * Nomor Pokok Wajib Zakat (NPWZ) deterministik berbasis tahun daftar & ID muzakki.
+     */
+    public function getNpwzAttribute(): string
+    {
+        $year = $this->created_at ? $this->created_at->format('Y') : date('Y');
+        return sprintf('MZK-%s-%06d', $year, (int) $this->id);
+    }
+
+    /**
      * Ambil nominal zakat efektif dari satu item kesepakatan_zakat
      * (mendukung format Unsil {komponen, nominal: gaji, zakat: tagihan} maupun format standar {jenis, nominal: tagihan}).
      */

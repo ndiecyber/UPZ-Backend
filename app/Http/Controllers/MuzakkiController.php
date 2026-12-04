@@ -294,14 +294,15 @@ class MuzakkiController extends Controller
             ]);
 
             if (!empty($validated['no_hp'])) {
+                $candidateEmail = ($validated['email'] ?? null) ?: ($validated['no_hp'] . '@muzakki.unsil');
                 $existingUser = User::where('no_hp', $validated['no_hp'])
-                    ->when(!empty($validated['email']), fn ($q) => $q->orWhere('email', $validated['email']))
+                    ->orWhere('email', $candidateEmail)
                     ->when(!empty($validated['nip']), fn ($q) => $q->orWhere('nip', $validated['nip']))
                     ->first();
 
                 if (!$existingUser) {
                     $generatedPassword = Str::random(10);
-                    $emailForAccount = $validated['email'] ?? ($validated['no_hp'] . '@muzakki.unsil');
+                    $emailForAccount = $candidateEmail;
 
                     User::create([
                         'name'           => $validated['nama'],
@@ -320,7 +321,11 @@ class MuzakkiController extends Controller
             return $created;
         });
 
-        if ($generatedPassword !== null && !empty($validated['no_hp'])) {
+        $accountCreated = $generatedPassword !== null;
+        $whatsappSent = false;
+        $emailSent = false;
+
+        if ($accountCreated && !empty($validated['no_hp'])) {
             $whatsappSent = $this->sendWhatsAppCredentials(
                 $validated['no_hp'],
                 $validated['nama'],
@@ -328,7 +333,6 @@ class MuzakkiController extends Controller
                 $generatedPassword
             );
 
-            $emailSent = false;
             if (!empty($validated['email']) && filter_var($validated['email'], FILTER_VALIDATE_EMAIL)) {
                 $emailSent = $this->sendEmailCredentials(
                     $validated['email'],
@@ -345,10 +349,18 @@ class MuzakkiController extends Controller
             ]);
         }
 
+        $message = 'Pendaftaran Muzakki berhasil! Anda kini terdaftar sebagai Muzakki UPZ Zakat UNSIL.';
+        if ($accountCreated && !$whatsappSent && !$emailSent) {
+            $message = 'Pendaftaran Muzakki berhasil, namun pengiriman kredensial login via WhatsApp/Email gagal. Silakan hubungi admin UPZ untuk mendapatkan akses portal Muzakki.';
+        }
+
         return response()->json([
-            'success' => true,
-            'message' => 'Pendaftaran Muzakki berhasil! Anda kini terdaftar sebagai Muzakki UPZ Zakat UNSIL.',
-            'data'    => $muzakki,
+            'success'         => true,
+            'message'         => $message,
+            'account_created' => $accountCreated,
+            'whatsapp_sent'   => $whatsappSent,
+            'email_sent'      => $emailSent,
+            'data'            => $muzakki,
         ], 201);
     }
 
@@ -489,36 +501,44 @@ class MuzakkiController extends Controller
      */
     public function destroy(Muzakki $muzakki)
     {
-        // Hanya hapus akun User ber-role muzakki (jangan pernah menghapus admin/operator)
-        if (!empty($muzakki->no_hp) || !empty($muzakki->email) || !empty($muzakki->nip)) {
-            $user = User::where('role', 'muzakki')
-                ->where(function ($q) use ($muzakki) {
-                    $added = false;
-                    if (!empty($muzakki->no_hp)) {
-                        $q->where('no_hp', $muzakki->no_hp);
-                        $added = true;
-                    }
-                    if (!empty($muzakki->email)) {
-                        $added ? $q->orWhere('email', $muzakki->email) : $q->where('email', $muzakki->email);
-                        $added = true;
-                    }
-                    if (!empty($muzakki->nip)) {
-                        $added ? $q->orWhere('nip', $muzakki->nip) : $q->where('nip', $muzakki->nip);
-                    }
-                })->first();
+        $hadTransactions = $muzakki->transaksi()->count();
 
-            if ($user) {
-                $user->tokens()->delete();
-                $user->delete();
-                Log::info('Muzakki user account deleted along with muzakki', [
-                    'user_id'    => $user->id,
-                    'muzakki_id' => $muzakki->id,
-                ]);
+        DB::transaction(function () use ($muzakki) {
+            // Hanya hapus akun User ber-role muzakki (jangan pernah menghapus admin/operator)
+            if (!empty($muzakki->no_hp) || !empty($muzakki->email) || !empty($muzakki->nip)) {
+                $user = User::where('role', 'muzakki')
+                    ->where(function ($q) use ($muzakki) {
+                        $added = false;
+                        if (!empty($muzakki->no_hp)) {
+                            $q->where('no_hp', $muzakki->no_hp);
+                            $added = true;
+                        }
+                        if (!empty($muzakki->email)) {
+                            $added ? $q->orWhere('email', $muzakki->email) : $q->where('email', $muzakki->email);
+                            $added = true;
+                        }
+                        if (!empty($muzakki->nip)) {
+                            $added ? $q->orWhere('nip', $muzakki->nip) : $q->where('nip', $muzakki->nip);
+                        }
+                    })->first();
+
+                if ($user) {
+                    $user->tokens()->delete();
+                    $user->delete();
+                    Log::info('Muzakki user account deleted along with muzakki', [
+                        'user_id'    => $user->id,
+                        'muzakki_id' => $muzakki->id,
+                    ]);
+                }
             }
-        }
 
-        $muzakki->delete();
+            $muzakki->delete();
+        });
 
-        return response()->json(['message' => 'Muzakki berhasil dihapus.']);
+        $msg = $hadTransactions > 0
+            ? "Muzakki berhasil dihapus. {$hadTransactions} riwayat transaksi tetap tersimpan di pembukuan."
+            : 'Muzakki berhasil dihapus.';
+
+        return response()->json(['message' => $msg]);
     }
 }

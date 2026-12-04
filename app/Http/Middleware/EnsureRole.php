@@ -17,7 +17,7 @@ class EnsureRole
 
         if (!$user) {
             return response()->json([
-                'message' => 'Unauthenticated. Silakan login terlebih dahulu.',
+                'message' => 'Sesi tidak valid. Silakan masuk terlebih dahulu.',
             ], 401);
         }
 
