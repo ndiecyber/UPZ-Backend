@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Muzakki;
 use App\Models\Transaksi;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -10,86 +11,92 @@ class TransaksiController extends Controller
 {
     /**
      * GET /api/transaksi/pengumpulan
-     * List transaksi jenis masuk dengan filter dan pagination.
+     * List transaksi jenis masuk terverifikasi dengan filter dan pagination.
      */
     public function indexPengumpulan(Request $request)
     {
+        $op = Muzakki::likeOperator();
+
         $query = Transaksi::with('muzakki:id,nama')
             ->where('jenis', 'masuk')
-            ->when($request->search, function ($q) use ($request) {
-                $q->where(function ($inner) use ($request) {
-                    $inner->where('kode', 'ilike', "%{$request->search}%")
-                          ->orWhereHas('muzakki', fn($m) => $m->where('nama', 'ilike', "%{$request->search}%"));
+            ->verified()
+            ->when($request->search, function ($q) use ($request, $op) {
+                $q->where(function ($inner) use ($request, $op) {
+                    $inner->where('kode', $op, "%{$request->search}%")
+                          ->orWhereHas('muzakki', fn ($m) => $m->where('nama', $op, "%{$request->search}%"));
                 });
             })
-            ->when($request->kategori, fn($q) => $q->where('kategori', $request->kategori))
-            ->when($request->bulan && (int)$request->bulan !== 0, fn($q) => $q->where('bulan', (int) $request->bulan))
-            ->when($request->tahun && (int)$request->tahun !== 0, fn($q) => $q->where('tahun', (int) $request->tahun))
+            ->when($request->kategori, fn ($q) => $q->where('kategori', $request->kategori))
+            ->when($request->bulan && (int) $request->bulan !== 0, fn ($q) => $q->where('bulan', (int) $request->bulan))
+            ->when($request->tahun && (int) $request->tahun !== 0, fn ($q) => $q->where('tahun', (int) $request->tahun))
             ->orderByDesc('created_at');
 
-        // Optimasi: sum tanpa clone, gunakan query terpisah yang lebih efisien
         $totalNominal = Transaksi::where('jenis', 'masuk')
-            ->when($request->kategori, fn($q) => $q->where('kategori', $request->kategori))
-            ->when($request->bulan && (int)$request->bulan !== 0, fn($q) => $q->where('bulan', (int) $request->bulan))
-            ->when($request->tahun && (int)$request->tahun !== 0, fn($q) => $q->where('tahun', (int) $request->tahun))
-            ->when($request->search, function ($q) use ($request) {
-                $q->where(function ($inner) use ($request) {
-                    $inner->where('kode', 'ilike', "%{$request->search}%")
-                          ->orWhereHas('muzakki', fn($m) => $m->where('nama', 'ilike', "%{$request->search}%"));
+            ->verified()
+            ->when($request->kategori, fn ($q) => $q->where('kategori', $request->kategori))
+            ->when($request->bulan && (int) $request->bulan !== 0, fn ($q) => $q->where('bulan', (int) $request->bulan))
+            ->when($request->tahun && (int) $request->tahun !== 0, fn ($q) => $q->where('tahun', (int) $request->tahun))
+            ->when($request->search, function ($q) use ($request, $op) {
+                $q->where(function ($inner) use ($request, $op) {
+                    $inner->where('kode', $op, "%{$request->search}%")
+                          ->orWhereHas('muzakki', fn ($m) => $m->where('nama', $op, "%{$request->search}%"));
                 });
             })
             ->sum('nominal');
 
         $perPage = min((int) $request->get('per_page', 10), 100);
-        $data    = $query->paginate($perPage);
+        $data = $query->paginate($perPage);
 
         return response()->json([
-            'data' => $data->map(fn($t) => [
-                'id'       => $t->id,
-                'kode'     => $t->kode,
-                'nama'     => $t->muzakki?->nama ?? 'Anonim',
-                'kategori' => $t->kategori,
-                'nominal'  => $t->nominal,
-                'metode'   => $t->metode,
-                'tanggal'  => $t->created_at->toDateTimeString(),
+            'data' => $data->map(fn ($t) => [
+                'id'         => $t->id,
+                'kode'       => $t->kode,
+                'nama'       => $t->muzakki?->nama ?? 'Anonim',
+                'kategori'   => $t->kategori,
+                'nominal'    => $t->nominal,
+                'metode'     => $t->metode,
+                'tanggal'    => $t->created_at->toDateTimeString(),
                 'keterangan' => $t->deskripsi,
             ]),
             'meta' => [
-                'current_page' => $data->currentPage(),
-                'last_page'    => $data->lastPage(),
-                'per_page'     => $data->perPage(),
-                'total'        => $data->total(),
-                'total_nominal'=> $totalNominal,
+                'current_page'  => $data->currentPage(),
+                'last_page'     => $data->lastPage(),
+                'per_page'      => $data->perPage(),
+                'total'         => $data->total(),
+                'total_nominal' => $totalNominal,
             ],
         ]);
     }
 
     /**
      * GET /api/transaksi/penyaluran
-     * List transaksi jenis keluar dengan filter dan pagination.
+     * List transaksi jenis keluar terverifikasi dengan filter dan pagination.
      */
     public function indexPenyaluran(Request $request)
     {
+        $op = Muzakki::likeOperator();
+
         $query = Transaksi::with(['mustahik:id,nama', 'program:id,nama'])
             ->where('jenis', 'keluar')
-            ->when($request->search, function ($q) use ($request) {
-                $q->where(function ($inner) use ($request) {
-                    $inner->where('kode', 'ilike', "%{$request->search}%")
-                          ->orWhereHas('mustahik', fn($m) => $m->where('nama', 'ilike', "%{$request->search}%"));
+            ->verified()
+            ->when($request->search, function ($q) use ($request, $op) {
+                $q->where(function ($inner) use ($request, $op) {
+                    $inner->where('kode', $op, "%{$request->search}%")
+                          ->orWhereHas('mustahik', fn ($m) => $m->where('nama', $op, "%{$request->search}%"));
                 });
             })
-            ->when($request->bulan && (int)$request->bulan !== 0, fn($q) => $q->where('bulan', (int) $request->bulan))
-            ->when($request->tahun && (int)$request->tahun !== 0, fn($q) => $q->where('tahun', (int) $request->tahun))
+            ->when($request->bulan && (int) $request->bulan !== 0, fn ($q) => $q->where('bulan', (int) $request->bulan))
+            ->when($request->tahun && (int) $request->tahun !== 0, fn ($q) => $q->where('tahun', (int) $request->tahun))
             ->orderByDesc('created_at');
 
-        // Optimasi: sum tanpa clone
         $totalNominal = Transaksi::where('jenis', 'keluar')
-            ->when($request->bulan && (int)$request->bulan !== 0, fn($q) => $q->where('bulan', (int) $request->bulan))
-            ->when($request->tahun && (int)$request->tahun !== 0, fn($q) => $q->where('tahun', (int) $request->tahun))
-            ->when($request->search, function ($q) use ($request) {
-                $q->where(function ($inner) use ($request) {
-                    $inner->where('kode', 'ilike', "%{$request->search}%")
-                          ->orWhereHas('mustahik', fn($m) => $m->where('nama', 'ilike', "%{$request->search}%"));
+            ->verified()
+            ->when($request->bulan && (int) $request->bulan !== 0, fn ($q) => $q->where('bulan', (int) $request->bulan))
+            ->when($request->tahun && (int) $request->tahun !== 0, fn ($q) => $q->where('tahun', (int) $request->tahun))
+            ->when($request->search, function ($q) use ($request, $op) {
+                $q->where(function ($inner) use ($request, $op) {
+                    $inner->where('kode', $op, "%{$request->search}%")
+                          ->orWhereHas('mustahik', fn ($m) => $m->where('nama', $op, "%{$request->search}%"));
                 });
             })
             ->sum('nominal');

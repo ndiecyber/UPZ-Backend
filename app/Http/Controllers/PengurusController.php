@@ -82,23 +82,30 @@ class PengurusController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
-        $validated = $request->validate([
-            'nama' => 'required|string|max:150',
+        $rules = [
+            'nama'    => 'required|string|max:150',
             'jabatan' => 'required|string|max:100',
-            'urutan' => 'nullable|integer',
-            'foto' => 'nullable',
-        ]);
+            'urutan'  => 'nullable|integer|min:0',
+            'foto'    => $request->hasFile('foto')
+                ? 'nullable|image|mimes:jpeg,png,jpg,webp|max:5120'
+                : 'nullable|string|max:2000000',
+        ];
+
+        $validated = $request->validate($rules);
 
         $fotoUrl = null;
 
         // Cek jika foto diunggah sebagai file multipart
         if ($request->hasFile('foto')) {
             $file = $request->file('foto');
-            $filename = time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
+            $filename = time() . '_' . uniqid() . '.' . $file->extension();
             $file->storeAs('pengurus', $filename, 'public');
             $fotoUrl = '/api/storage/pengurus/' . $filename;
         } elseif (is_string($request->input('foto'))) {
-            $fotoUrl = $request->input('foto');
+            $rawFoto = trim($request->input('foto'));
+            if ($this->isAllowedPhotoString($rawFoto)) {
+                $fotoUrl = $rawFoto;
+            }
         }
 
         $urutan = $request->filled('urutan')
@@ -127,19 +134,24 @@ class PengurusController extends Controller
         $pengurus = Pengurus::findOrFail($id);
 
         $validated = $request->validate([
-            'nama' => 'required|string|max:150',
+            'nama'    => 'required|string|max:150',
             'jabatan' => 'required|string|max:100',
-            'urutan' => 'nullable|integer',
-            'foto' => 'nullable',
+            'urutan'  => 'nullable|integer|min:0',
+            'foto'    => $request->hasFile('foto')
+                ? 'nullable|image|mimes:jpeg,png,jpg,webp|max:5120'
+                : 'nullable|string|max:2000000',
         ]);
 
         if ($request->hasFile('foto')) {
             $file = $request->file('foto');
-            $filename = time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
+            $filename = time() . '_' . uniqid() . '.' . $file->extension();
             $file->storeAs('pengurus', $filename, 'public');
             $pengurus->foto = '/api/storage/pengurus/' . $filename;
         } elseif ($request->has('foto') && is_string($request->input('foto')) && !empty($request->input('foto'))) {
-            $pengurus->foto = $request->input('foto');
+            $rawFoto = trim($request->input('foto'));
+            if ($this->isAllowedPhotoString($rawFoto)) {
+                $pengurus->foto = $rawFoto;
+            }
         }
 
         $pengurus->nama = $validated['nama'];
@@ -194,5 +206,20 @@ class PengurusController extends Controller
             'message' => 'Susunan pengurus berhasil dikembalikan ke default awal.',
             'data' => $list,
         ]);
+    }
+
+    private function isAllowedPhotoString(string $url): bool
+    {
+        if ($url === '') {
+            return false;
+        }
+        if (str_starts_with($url, '/storage/') || str_starts_with($url, '/api/storage/')) {
+            return true;
+        }
+        if (preg_match('/^data:image\/(png|jpe?g|webp|gif);base64,/i', $url)) {
+            return true;
+        }
+        $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
+        return in_array($scheme, ['http', 'https'], true);
     }
 }

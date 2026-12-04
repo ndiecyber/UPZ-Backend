@@ -31,10 +31,8 @@ class ProgramPenyaluran extends Model
     }
 
     protected $casts = [
-        'jumlah_penerima'    => 'integer',
-        'target_nominal'     => 'integer',
-        'nominal_disalurkan' => 'integer',
-        'tahun'              => 'integer',
+        'target_nominal' => 'integer',
+        'tahun'          => 'integer',
     ];
 
     /**
@@ -46,13 +44,14 @@ class ProgramPenyaluran extends Model
     }
 
     /**
-     * Hitung jumlah penerima unik (distinct mustahik_id) dari transaksi keluar.
+     * Hitung jumlah penerima unik (distinct mustahik_id) dari transaksi keluar terverifikasi.
      */
     public function getJumlahPenerimaAttribute(): int
     {
         if ($this->relationLoaded('transaksi')) {
             return $this->transaksi
                 ->where('jenis', 'keluar')
+                ->where('status', 'terverifikasi')
                 ->whereNotNull('mustahik_id')
                 ->pluck('mustahik_id')
                 ->unique()
@@ -60,19 +59,21 @@ class ProgramPenyaluran extends Model
         }
         return $this->transaksi()
             ->where('jenis', 'keluar')
+            ->where('status', 'terverifikasi')
             ->whereNotNull('mustahik_id')
             ->distinct('mustahik_id')
             ->count('mustahik_id');
     }
 
     /**
-     * Hitung jumlah donatur unik (distinct muzakki_id) dari transaksi masuk.
+     * Hitung jumlah donatur unik (distinct muzakki_id) dari transaksi masuk terverifikasi.
      */
     public function getJumlahDonaturAttribute(): int
     {
         if ($this->relationLoaded('transaksi')) {
             return $this->transaksi
                 ->where('jenis', 'masuk')
+                ->where('status', 'terverifikasi')
                 ->whereNotNull('muzakki_id')
                 ->pluck('muzakki_id')
                 ->unique()
@@ -80,6 +81,7 @@ class ProgramPenyaluran extends Model
         }
         return $this->transaksi()
             ->where('jenis', 'masuk')
+            ->where('status', 'terverifikasi')
             ->whereNotNull('muzakki_id')
             ->distinct('muzakki_id')
             ->count('muzakki_id');
@@ -96,25 +98,37 @@ class ProgramPenyaluran extends Model
     }
 
     /**
-     * Total donasi yang terkumpul untuk program ini (transaksi masuk).
+     * Total donasi yang terkumpul untuk program ini (transaksi masuk terverifikasi).
      */
     public function getNominalTerkumpulAttribute(): int
     {
         if ($this->relationLoaded('transaksi')) {
-            return (int) $this->transaksi->where('jenis', 'masuk')->sum('nominal');
+            return (int) $this->transaksi
+                ->where('jenis', 'masuk')
+                ->where('status', 'terverifikasi')
+                ->sum('nominal');
         }
-        return (int) $this->transaksi()->where('jenis', 'masuk')->sum('nominal');
+        return (int) $this->transaksi()
+            ->where('jenis', 'masuk')
+            ->where('status', 'terverifikasi')
+            ->sum('nominal');
     }
 
     /**
-     * Total nominal yang sudah disalurkan ke mustahik (transaksi keluar).
+     * Total nominal yang sudah disalurkan ke mustahik (transaksi keluar terverifikasi).
      */
     public function getNominalDisalurkanAttribute(): int
     {
         if ($this->relationLoaded('transaksi')) {
-            return (int) $this->transaksi->where('jenis', 'keluar')->sum('nominal');
+            return (int) $this->transaksi
+                ->where('jenis', 'keluar')
+                ->where('status', 'terverifikasi')
+                ->sum('nominal');
         }
-        return (int) $this->transaksi()->where('jenis', 'keluar')->sum('nominal');
+        return (int) $this->transaksi()
+            ->where('jenis', 'keluar')
+            ->where('status', 'terverifikasi')
+            ->sum('nominal');
     }
 }
 

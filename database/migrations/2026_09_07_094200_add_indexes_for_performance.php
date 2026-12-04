@@ -49,13 +49,10 @@ return new class extends Migration
         });
 
         Schema::table('users', function (Blueprint $table) {
-            // Index email untuk login query (skip jika error = sudah exist)
-            try {
+            if (!Schema::hasIndex('users', 'users_email_unique') && !Schema::hasIndex('users', ['email'])) {
                 $table->index('email');
-            } catch (\Exception $e) {
-                // Index sudah exist, skip
             }
-            
+
             $table->index('role');
         });
 

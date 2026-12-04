@@ -2,103 +2,106 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Transaksi;
 use App\Models\Muzakki;
 use App\Models\ProgramPenyaluran;
+use App\Models\Transaksi;
+use App\Models\ZakatAgreementRequest;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class DashboardController extends Controller
 {
     public function stats(Request $request)
     {
-        $tahun = $request->query('tahun', now()->year);
+        $tahun = $this->normalizeTahun($request->query('tahun', now()->year));
         return response()->json($this->buildStats($tahun));
     }
 
     public function ringkasanDana(Request $request)
     {
-        $tahun = $request->query('tahun', now()->year);
+        $tahun = $this->normalizeTahun($request->query('tahun', now()->year));
         return response()->json($this->buildRingkasanDana($tahun));
     }
 
     public function grafik(Request $request)
     {
-        $tahun = $request->query('tahun', now()->year);
+        $tahun = $this->normalizeTahun($request->query('tahun', now()->year));
         return response()->json($this->buildGrafik($tahun));
     }
 
     public function transaksiTerbaru(Request $request)
     {
-        $limit = (int) $request->query('limit', 5);
-        $limit = min($limit, 50);
+        $limit = min(max((int) $request->query('limit', 5), 1), 50);
         return response()->json($this->buildTransaksiTerbaru($limit));
     }
 
     public function programAktif(Request $request)
     {
         $status = $request->query('status', 'aktif');
-        $tahun  = $request->query('tahun', now()->year);
+        $tahun = $this->normalizeTahun($request->query('tahun', now()->year));
         return response()->json($this->buildProgramAktif($status, $tahun));
     }
 
     public function all(Request $request)
     {
-        // 'all' = semua waktu, angka = filter per tahun
-        $tahun = $request->query('tahun', now()->year);
+        $tahun = $this->normalizeTahun($request->query('tahun', now()->year));
         $user = $request->user();
 
         return response()->json([
-            'stats'         => $this->buildStats($tahun),
-            'ringkasanDana' => $this->buildRingkasanDana($tahun),
-            'grafik'        => $this->buildGrafik($tahun),
-            'transaksi'     => $this->buildTransaksiTerbaru(5),
-            'program'       => $this->buildProgramAktif('aktif', $tahun),
-            'user'          => $user ? [
+            'stats'            => $this->buildStats($tahun),
+            'ringkasanDana'    => $this->buildRingkasanDana($tahun),
+            'grafik'           => $this->buildGrafik($tahun),
+            'transaksi'        => $this->buildTransaksiTerbaru(5),
+            'program'          => $this->buildProgramAktif('aktif', $tahun),
+            'user'             => $user ? [
                 'id'    => $user->id,
                 'name'  => $user->name,
                 'email' => $user->email,
                 'role'  => $user->role,
             ] : null,
-            'pending_requests' => \App\Models\ZakatAgreementRequest::where('status', 'pending')->count(),
+            'pending_requests' => ZakatAgreementRequest::where('status', 'pending')->count(),
         ]);
     }
 
-    // ——————————————————————————————————
-    // Builder methods
-    // ——————————————————————————————————
-
-    /**
-     * $tahun bisa berupa integer (tahun tertentu) atau string 'all' (semua waktu).
-     */
-    private function buildStats($tahun): array
+    private function normalizeTahun($tahun): int|string
     {
-        // Cache stats selama 5 menit
+        if ($tahun === 'all') {
+            return 'all';
+        }
+        $num = (int) $tahun;
+        return ($num >= 2000 && $num <= 2100) ? $num : (int) now()->year;
+    }
+
+    private function buildStats(int|string $tahun): array
+    {
         $cacheKey = 'dashboard_stats_' . $tahun;
-        return \Illuminate\Support\Facades\Cache::remember($cacheKey, 300, function () use ($tahun) {
+        return Cache::remember($cacheKey, 300, function () use ($tahun) {
             $isAll = ($tahun === 'all');
 
-            $qMasuk  = fn() => Transaksi::where('jenis', 'masuk');
-            $qKeluar = fn() => Transaksi::where('jenis', 'keluar');
+            $qMasuk = fn () => Transaksi::where('jenis', 'masuk')->verified();
+            $qKeluar = fn () => Transaksi::where('jenis', 'keluar')->verified();
 
-            $terkumpul   = $isAll ? $qMasuk()->sum('nominal')  : $qMasuk()->where('tahun', $tahun)->sum('nominal');
-            $disalurkan  = $isAll ? $qKeluar()->sum('nominal') : $qKeluar()->where('tahun', $tahun)->sum('nominal');
+            $terkumpul = $isAll ? $qMasuk()->sum('nominal') : $qMasuk()->where('tahun', $tahun)->sum('nominal');
+            $disalurkan = $isAll ? $qKeluar()->sum('nominal') : $qKeluar()->where('tahun', $tahun)->sum('nominal');
             $saldoKasBank = $qMasuk()->sum('nominal') - $qKeluar()->sum('nominal');
 
-            // Perbandingan YoY hanya relevan jika filter per-tahun
-            $terkumpulLalu  = 0;
+            $terkumpulLalu = 0;
             $disalurkanLalu = 0;
-            $muzakkiLalu    = 0;
+            $muzakkiLalu = 0;
 
             if (!$isAll) {
-                $tahunLalu      = $tahun - 1;
-                $terkumpulLalu  = $qMasuk()->where('tahun', $tahunLalu)->sum('nominal');
+                $tahunLalu = $tahun - 1;
+                $terkumpulLalu = $qMasuk()->where('tahun', $tahunLalu)->sum('nominal');
                 $disalurkanLalu = $qKeluar()->where('tahun', $tahunLalu)->sum('nominal');
-                $muzakkiLalu    = Muzakki::whereHas('transaksi', fn($q) => $q->where('tahun', $tahunLalu))->count();
+                $muzakkiLalu = Muzakki::where('tipe_muzakki', 'terdaftar')
+                    ->whereYear('created_at', '<=', $tahunLalu)
+                    ->count();
             }
 
-            $muzakkiTrx = $isAll ? 0 : Muzakki::whereHas('transaksi', fn($q) => $q->where('tahun', $tahun))->count();
-            $muzakki    = $isAll ? Muzakki::where('tipe_muzakki', 'terdaftar')->count() : ($muzakkiTrx > 0 ? $muzakkiTrx : Muzakki::where('tipe_muzakki', 'terdaftar')->count());
+            $muzakki = $isAll
+                ? Muzakki::where('tipe_muzakki', 'terdaftar')->count()
+                : Muzakki::where('tipe_muzakki', 'terdaftar')->whereYear('created_at', '<=', $tahun)->count();
 
             return [
                 'totalDanaTerkumpul'      => (int) $terkumpul,
@@ -112,11 +115,10 @@ class DashboardController extends Controller
         });
     }
 
-    private function buildRingkasanDana($tahun): array
+    private function buildRingkasanDana(int|string $tahun): array
     {
-        // Cache ringkasan dana selama 5 menit
         $cacheKey = 'dashboard_ringkasan_' . $tahun;
-        return \Illuminate\Support\Facades\Cache::remember($cacheKey, 300, function () use ($tahun) {
+        return Cache::remember($cacheKey, 300, function () use ($tahun) {
             $isAll = ($tahun === 'all');
 
             $kategoriColors = [
@@ -127,6 +129,7 @@ class DashboardController extends Controller
             ];
 
             $query = Transaksi::where('jenis', 'masuk')
+                ->verified()
                 ->select('kategori', DB::raw('SUM(nominal) as total'))
                 ->groupBy('kategori');
 
@@ -170,36 +173,34 @@ class DashboardController extends Controller
         });
     }
 
-    private function buildGrafik($tahun): array
+    private function buildGrafik(int|string $tahun): array
     {
-        $isAll     = ($tahun === 'all');
-        $namaBulan = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+        $isAll = ($tahun === 'all');
+        $namaBulan = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
         if ($isAll) {
-            // Mode all-time: tampilkan per tahun (bukan per bulan)
-            $masuk = Transaksi::where('jenis', 'masuk')
+            $masuk = Transaksi::where('jenis', 'masuk')->verified()
                 ->select('tahun', DB::raw('SUM(nominal) as total'))
                 ->groupBy('tahun')->orderBy('tahun')->pluck('total', 'tahun');
 
-            $keluar = Transaksi::where('jenis', 'keluar')
+            $keluar = Transaksi::where('jenis', 'keluar')->verified()
                 ->select('tahun', DB::raw('SUM(nominal) as total'))
                 ->groupBy('tahun')->orderBy('tahun')->pluck('total', 'tahun');
 
             $allTahun = collect($masuk->keys())->merge($keluar->keys())->unique()->sort()->values();
 
-            return $allTahun->map(fn($t) => [
+            return $allTahun->map(fn ($t) => [
                 'bulan'       => (string) $t,
                 'pengumpulan' => (int) ($masuk[$t] ?? 0),
                 'penyaluran'  => (int) ($keluar[$t] ?? 0),
             ])->toArray();
         }
 
-        // Mode per-tahun: tampilkan per bulan seperti biasa
-        $masuk = Transaksi::where('jenis', 'masuk')->where('tahun', $tahun)
+        $masuk = Transaksi::where('jenis', 'masuk')->verified()->where('tahun', $tahun)
             ->select('bulan', DB::raw('SUM(nominal) as total'))
             ->groupBy('bulan')->pluck('total', 'bulan');
 
-        $keluar = Transaksi::where('jenis', 'keluar')->where('tahun', $tahun)
+        $keluar = Transaksi::where('jenis', 'keluar')->verified()->where('tahun', $tahun)
             ->select('bulan', DB::raw('SUM(nominal) as total'))
             ->groupBy('bulan')->pluck('total', 'bulan');
 
@@ -216,10 +217,11 @@ class DashboardController extends Controller
 
     private function buildTransaksiTerbaru(int $limit): array
     {
-        return Transaksi::orderByDesc('created_at')
+        return Transaksi::verified()
+            ->orderByDesc('created_at')
             ->limit($limit)
             ->get()
-            ->map(fn($trx) => [
+            ->map(fn ($trx) => [
                 'id'        => $trx->kode,
                 'jenis'     => $trx->jenis,
                 'kategori'  => $trx->kategori,
@@ -230,7 +232,7 @@ class DashboardController extends Controller
             ->toArray();
     }
 
-    private function buildProgramAktif(string $status, $tahun): array
+    private function buildProgramAktif(string $status, int|string $tahun): array
     {
         $isAll = ($tahun === 'all');
 
@@ -239,22 +241,20 @@ class DashboardController extends Controller
             $query->where('tahun', $tahun);
         }
 
-        return $query->get()->map(fn($prog) => [
+        return $query->get()->map(fn ($prog) => [
             'id'       => $prog->kode,
             'nama'     => $prog->nama,
-            'penerima' => $prog->jumlah_penerima,   // computed dari transaksi
-            'nominal'  => $prog->nominal_disalurkan, // computed dari transaksi
-            'progress' => $prog->progress,           // computed dari transaksi
+            'penerima' => $prog->jumlah_penerima,
+            'nominal'  => $prog->nominal_disalurkan,
+            'progress' => $prog->progress,
         ])->toArray();
     }
 
-    // ——————————————————————————————————
-    // Helper
-    // ——————————————————————————————————
-
     private function hitungPerubahan(float $sekarang, float $lalu): float
     {
-        if ($lalu == 0) return $sekarang > 0 ? 100.0 : 0.0;
+        if ($lalu == 0) {
+            return $sekarang > 0 ? 100.0 : 0.0;
+        }
         return round((($sekarang - $lalu) / $lalu) * 100, 1);
     }
 }

@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Traits\ClearsDashboardCache;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
 
 class Muzakki extends Model
 {
@@ -45,16 +46,69 @@ class Muzakki extends Model
     }
 
     /**
+     * Operator LIKE yang kompatibel lintas PostgreSQL (ilike) & SQLite/MySQL (like).
+     */
+    public static function likeOperator(): string
+    {
+        return DB::getDriverName() === 'pgsql' ? 'ilike' : 'like';
+    }
+
+    /**
+     * Tentukan apakah muzakki termasuk kategori Dosen & Staf UNSIL secara konsisten.
+     */
+    public function isUnsilKategori(): bool
+    {
+        if (!empty($this->kategori)) {
+            if (
+                stripos($this->kategori, 'Dosen') !== false ||
+                stripos($this->kategori, 'Staf') !== false ||
+                stripos($this->kategori, 'Civitas') !== false ||
+                stripos($this->kategori, 'UNSIL') !== false
+            ) {
+                return true;
+            }
+            if (stripos($this->kategori, 'Umum') !== false) {
+                return false;
+            }
+        }
+
+        return (!empty($this->unit_kerja) && !in_array($this->unit_kerja, ['Masyarakat Umum', 'Umum', ''], true))
+            || !empty($this->nip);
+    }
+
+    /**
+     * Label kategori yang seragam ("Dosen & Staf UNSIL" atau "Muzakki Umum").
+     */
+    public function getKategoriLabelAttribute(): string
+    {
+        return $this->kategori ?: ($this->isUnsilKategori() ? 'Dosen & Staf UNSIL' : 'Muzakki Umum');
+    }
+
+    /**
+     * Ambil nominal zakat efektif dari satu item kesepakatan_zakat
+     * (mendukung format Unsil {komponen, nominal: gaji, zakat: tagihan} maupun format standar {jenis, nominal: tagihan}).
+     */
+    public static function extractKesepakatanNominal(array $item): float
+    {
+        if (isset($item['zakat'])) {
+            return (float) $item['zakat'];
+        }
+        return (float) ($item['nominal'] ?? 0);
+    }
+
+    /**
      * Scope query untuk kategori Dosen & Staf UNSIL
      */
     public function scopeDosenStaf($query)
     {
-        return $query->where(function ($q) {
-            $q->where(function ($sub) {
-                $sub->where('kategori', 'ilike', '%Dosen%')
-                    ->orWhere('kategori', 'ilike', '%Staf%')
-                    ->orWhere('kategori', 'ilike', '%Civitas%')
-                    ->orWhere('kategori', 'ilike', '%UNSIL%');
+        $op = self::likeOperator();
+
+        return $query->where(function ($q) use ($op) {
+            $q->where(function ($sub) use ($op) {
+                $sub->where('kategori', $op, '%Dosen%')
+                    ->orWhere('kategori', $op, '%Staf%')
+                    ->orWhere('kategori', $op, '%Civitas%')
+                    ->orWhere('kategori', $op, '%UNSIL%');
             })->orWhere(function ($sub) {
                 $sub->whereNull('kategori')
                     ->where(function ($sub2) {
@@ -75,8 +129,10 @@ class Muzakki extends Model
      */
     public function scopeUmum($query)
     {
-        return $query->where(function ($q) {
-            $q->where('kategori', 'ilike', '%Umum%')
+        $op = self::likeOperator();
+
+        return $query->where(function ($q) use ($op) {
+            $q->where('kategori', $op, '%Umum%')
               ->orWhere(function ($sub) {
                   $sub->whereNull('kategori')
                       ->whereNull('nip')

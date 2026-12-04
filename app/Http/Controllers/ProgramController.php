@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Muzakki;
 use App\Models\ProgramPenyaluran;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -14,13 +15,15 @@ class ProgramController extends Controller
      */
     public function index(Request $request)
     {
+        $op = Muzakki::likeOperator();
+
         $query = ProgramPenyaluran::with('transaksi')
-            ->when($request->search, fn($q) =>
-                $q->where(function ($inner) use ($request) {
+            ->when($request->search, fn ($q) =>
+                $q->where(function ($inner) use ($request, $op) {
                     $term = $request->search;
-                    $inner->where('nama',    'ilike', "%{$term}%")
-                          ->orWhere('kode',  'ilike', "%{$term}%")
-                          ->orWhere('deskripsi', 'ilike', "%{$term}%");
+                    $inner->where('nama', $op, "%{$term}%")
+                          ->orWhere('kode', $op, "%{$term}%")
+                          ->orWhere('deskripsi', $op, "%{$term}%");
                 })
             )
             ->when($request->status, fn($q) => $q->where('status', $request->status))
@@ -63,11 +66,11 @@ class ProgramController extends Controller
     public function store(Request $request)
     {
         $validated = $request->validate([
-            'nama'         => 'required|string|max:150',
-            'deskripsi'    => 'nullable|string',
+            'nama'           => 'required|string|max:150',
+            'deskripsi'      => 'nullable|string',
             'target_nominal' => 'required|integer|min:1',
-            'status'       => 'nullable|in:aktif,selesai,ditunda',
-            'tahun'        => 'nullable|integer|min:2000|max:2100',
+            'status'         => 'nullable|in:aktif,selesai,pending',
+            'tahun'          => 'nullable|integer|min:2000|max:2100',
         ]);
 
         $prog = ProgramPenyaluran::create([
@@ -92,7 +95,7 @@ class ProgramController extends Controller
             'nama'           => 'sometimes|required|string|max:150',
             'deskripsi'      => 'nullable|string',
             'target_nominal' => 'sometimes|required|integer|min:1',
-            'status'         => 'nullable|in:aktif,selesai,ditunda',
+            'status'         => 'nullable|in:aktif,selesai,pending',
             'tahun'          => 'nullable|integer|min:2000|max:2100',
         ]);
 
@@ -187,9 +190,10 @@ class ProgramController extends Controller
 
         $formatted['sisa_target'] = max(0, (int) $program->target_nominal - (int) $program->nominal_terkumpul);
 
-        // Riwayat donatur terbaru langsung dari database
+        // Riwayat donatur terbaru langsung dari database (hanya terverifikasi)
         $formatted['riwayat_donasi'] = $program->transaksi
             ->where('jenis', 'masuk')
+            ->where('status', 'terverifikasi')
             ->values()
             ->take(10)
             ->map(function ($t) {
@@ -211,12 +215,13 @@ class ProgramController extends Controller
                 ];
             });
 
-        // Riwayat penyaluran terbaru
+        // Riwayat penyaluran terbaru (hanya terverifikasi)
         $formatted['riwayat_penyaluran'] = $program->transaksi
             ->where('jenis', 'keluar')
+            ->where('status', 'terverifikasi')
             ->values()
             ->take(8)
-            ->map(fn($t) => [
+            ->map(fn ($t) => [
                 'id'         => $t->id,
                 'kode'       => $t->kode,
                 'nominal'    => (int) $t->nominal,

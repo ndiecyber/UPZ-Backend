@@ -10,6 +10,26 @@ import pino from 'pino';
 const app = express();
 app.use(express.json());
 
+const API_KEY = process.env.WHATSAPP_API_KEY || '';
+
+function requireApiKey(req, res, next) {
+  if (!API_KEY) {
+    return next();
+  }
+  const provided =
+    req.headers['x-api-key'] ||
+    (req.headers.authorization?.startsWith('Bearer ')
+      ? req.headers.authorization.slice(7)
+      : '');
+  if (provided !== API_KEY) {
+    return res.status(401).json({
+      success: false,
+      error: 'Unauthorized: invalid API key',
+    });
+  }
+  return next();
+}
+
 let sock = null;
 let qrCodeData = null;
 let isConnected = false;
@@ -75,7 +95,7 @@ function formatPhoneNumber(phone) {
 }
 
 // Endpoint untuk mengirim pesan
-app.post('/send', async (req, res) => {
+app.post('/send', requireApiKey, async (req, res) => {
   try {
     const { phone, message } = req.body;
 
@@ -117,7 +137,7 @@ app.post('/send', async (req, res) => {
 });
 
 // Endpoint untuk cek status koneksi
-app.get('/status', (req, res) => {
+app.get('/status', requireApiKey, (req, res) => {
   res.json({
     connected: isConnected,
     qrAvailable: !!qrCodeData,
@@ -126,7 +146,7 @@ app.get('/status', (req, res) => {
 });
 
 // Endpoint untuk mendapatkan QR code
-app.get('/qr', (req, res) => {
+app.get('/qr', requireApiKey, (req, res) => {
   if (qrCodeData) {
     res.json({
       success: true,

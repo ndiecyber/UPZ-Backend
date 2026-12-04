@@ -18,6 +18,7 @@ class Transaksi extends Model
         'deskripsi',
         'nominal',
         'metode',
+        'status',
         'tahun',
         'bulan',
         'muzakki_id',
@@ -25,11 +26,23 @@ class Transaksi extends Model
         'program_id',
     ];
 
+    protected $attributes = [
+        'status' => 'terverifikasi',
+    ];
+
     protected $casts = [
         'nominal' => 'integer',
         'tahun'   => 'integer',
         'bulan'   => 'integer',
     ];
+
+    /**
+     * Scope transaksi yang sudah terverifikasi dan sah masuk pembukuan/laporan.
+     */
+    public function scopeVerified($query)
+    {
+        return $query->where('status', 'terverifikasi');
+    }
 
     public function muzakki()
     {

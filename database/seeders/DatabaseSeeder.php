@@ -13,6 +13,7 @@ class DatabaseSeeder extends Seeder
         DB::table('transaksi')->delete();
 
         $this->call([
+            UserSeeder::class,
             PengaturanSeeder::class,
             PengurusSeeder::class,
             BeritaSeeder::class,
@@ -20,7 +21,6 @@ class DatabaseSeeder extends Seeder
             MuzakkiSeeder::class,
             ProgramSeeder::class,
             TransaksiSeeder::class,
-            UserSeeder::class,
         ]);
     }
 }

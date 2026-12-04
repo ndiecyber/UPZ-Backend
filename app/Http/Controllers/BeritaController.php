@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\Berita;
+use App\Models\Muzakki;
+use App\Support\HtmlSanitizer;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 
@@ -14,12 +16,14 @@ class BeritaController extends Controller
      */
     public function index(Request $request)
     {
+        $op = Muzakki::likeOperator();
+
         $query = Berita::with('author:id,name')
-            ->when($request->search, function ($q, $search) {
-                $q->where(function ($inner) use ($search) {
-                    $inner->where('judul', 'like', "%{$search}%")
-                          ->orWhere('kategori', 'like', "%{$search}%")
-                          ->orWhere('ringkasan', 'like', "%{$search}%");
+            ->when($request->search, function ($q, $search) use ($op) {
+                $q->where(function ($inner) use ($search, $op) {
+                    $inner->where('judul', $op, "%{$search}%")
+                          ->orWhere('kategori', $op, "%{$search}%")
+                          ->orWhere('ringkasan', $op, "%{$search}%");
                 });
             })
             ->when($request->kategori, fn($q, $kat) => $q->where('kategori', $kat))
@@ -71,12 +75,14 @@ class BeritaController extends Controller
                 : now();
         }
 
+        $sanitizedKonten = HtmlSanitizer::clean($validated['konten']);
+
         $berita = Berita::create([
             'judul'        => $validated['judul'],
             'slug'         => $slug,
             'kategori'     => $validated['kategori'],
-            'ringkasan'    => $validated['ringkasan'] ?? Str::limit(strip_tags($validated['konten']), 160),
-            'konten'       => $validated['konten'],
+            'ringkasan'    => $validated['ringkasan'] ?? Str::limit(strip_tags($sanitizedKonten), 160),
+            'konten'       => $sanitizedKonten,
             'gambar'       => $validated['gambar'] ?? null,
             'status'       => $validated['status'],
             'published_at' => $publishedAt,
@@ -135,6 +141,10 @@ class BeritaController extends Controller
             }
         }
 
+        if (isset($validated['konten'])) {
+            $validated['konten'] = HtmlSanitizer::clean($validated['konten']);
+        }
+
         if (isset($validated['ringkasan'])) {
             $berita->ringkasan = $validated['ringkasan'];
         } elseif (isset($validated['konten']) && empty($berita->ringkasan)) {
@@ -189,13 +199,15 @@ class BeritaController extends Controller
      */
     public function publicList(Request $request)
     {
+        $op = Muzakki::likeOperator();
+
         $query = Berita::where('status', 'published')
             ->with('author:id,name')
             ->when($request->kategori, fn($q, $kat) => $q->where('kategori', $kat))
-            ->when($request->search, function ($q, $search) {
-                $q->where(function ($inner) use ($search) {
-                    $inner->where('judul', 'like', "%{$search}%")
-                          ->orWhere('ringkasan', 'like', "%{$search}%");
+            ->when($request->search, function ($q, $search) use ($op) {
+                $q->where(function ($inner) use ($search, $op) {
+                    $inner->where('judul', $op, "%{$search}%")
+                          ->orWhere('ringkasan', $op, "%{$search}%");
                 });
             })
             ->orderByDesc('published_at');

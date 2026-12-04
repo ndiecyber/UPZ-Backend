@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Jurnal;
+use App\Models\Muzakki;
 use Illuminate\Http\Request;
 
 class JurnalController extends Controller
@@ -13,13 +14,14 @@ class JurnalController extends Controller
      */
     public function index(Request $request)
     {
+        $like = Muzakki::likeOperator();
         $query = Jurnal::query()
-            ->when($request->search, function ($q) use ($request) {
-                $q->where(function ($inner) use ($request) {
-                    $inner->where('nama_akun',   'ilike', "%{$request->search}%")
-                          ->orWhere('kode_akun',  'ilike', "%{$request->search}%")
-                          ->orWhere('keterangan', 'ilike', "%{$request->search}%")
-                          ->orWhere('referensi',  'ilike', "%{$request->search}%");
+            ->when($request->search, function ($q) use ($request, $like) {
+                $q->where(function ($inner) use ($request, $like) {
+                    $inner->where('nama_akun',   $like, "%{$request->search}%")
+                          ->orWhere('kode_akun',  $like, "%{$request->search}%")
+                          ->orWhere('keterangan', $like, "%{$request->search}%")
+                          ->orWhere('referensi',  $like, "%{$request->search}%");
                 });
             })
             ->when($request->jenis, fn($q) => $q->where('jenis', $request->jenis))

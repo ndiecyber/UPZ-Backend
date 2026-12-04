@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Mustahik;
+use App\Models\Muzakki;
 use Illuminate\Http\Request;
 
 class MustahikController extends Controller
@@ -16,12 +17,13 @@ class MustahikController extends Controller
         $query = Mustahik::query();
 
         if ($search = $request->query('search')) {
-            $query->where(function ($q) use ($search) {
-                $q->where('nama', 'ilike', "%{$search}%")
-                  ->orWhere('nik', 'ilike', "%{$search}%")
-                  ->orWhere('email', 'ilike', "%{$search}%")
-                  ->orWhere('alamat', 'ilike', "%{$search}%")
-                  ->orWhere('kategori', 'ilike', "%{$search}%");
+            $like = Muzakki::likeOperator();
+            $query->where(function ($q) use ($search, $like) {
+                $q->where('nama', $like, "%{$search}%")
+                  ->orWhere('nik', $like, "%{$search}%")
+                  ->orWhere('email', $like, "%{$search}%")
+                  ->orWhere('alamat', $like, "%{$search}%")
+                  ->orWhere('kategori', $like, "%{$search}%");
             });
         }
 

@@ -2,21 +2,22 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\User;
 use App\Models\Muzakki;
 use App\Models\Transaksi;
+use App\Models\User;
+use App\Traits\SendsMuzakkiCredentials;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
-use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\Rule;
 
 class MuzakkiAccountController extends Controller
 {
+    use SendsMuzakkiCredentials;
+
     /**
-     * POST /api/muzakki/create-account
-     * Membuat akun muzakki otomatis setelah pendaftaran
-     * Body: { nama, nip, email, noHp, password, role, unit_kerja }
+     * POST /api/muzakki/create-account (PROTECTED: administrator & operator only)
+     * Membuat akun muzakki untuk data muzakki yang belum memiliki akun user.
      */
     public function createAccount(Request $request)
     {
@@ -26,36 +27,37 @@ class MuzakkiAccountController extends Controller
             'email'      => 'nullable|email|max:100',
             'noHp'       => 'required|string|max:25',
             'password'   => 'required|string|min:6',
-            'role'       => 'nullable|string|max:20',
             'unit_kerja' => 'nullable|string|max:200',
         ]);
 
-        // Cek apakah user sudah ada
-        $existingUser = User::where('email', $validated['email'])
-            ->orWhere('nip', $validated['nip'])
+        // Cek apakah user sudah ada berdasarkan email, NIP, atau no_hp
+        $existingUser = User::where('nip', $validated['nip'])
+            ->orWhere('no_hp', $validated['noHp'])
+            ->when(!empty($validated['email']), fn ($q) => $q->orWhere('email', $validated['email']))
             ->first();
 
         if ($existingUser) {
             return response()->json([
                 'success' => false,
-                'message' => 'Akun dengan email atau NIP ini sudah terdaftar.',
+                'message' => 'Akun dengan email, nomor HP, atau NIP ini sudah terdaftar.',
             ], 400);
         }
 
-        // Buat user baru
+        $emailForAccount = $validated['email'] ?: ($validated['noHp'] . '@muzakki.unsil');
+
+        // Role selalu dikunci ke 'muzakki' — tidak pernah menerima role dari request
         $user = User::create([
-            'name'              => $validated['nama'],
-            'email'             => $validated['email'] ?: $validated['noHp'] . '@unsil.muzakki',
-            'password'          => Hash::make($validated['password']),
-            'role'              => $validated['role'] ?? 'muzakki',
-            'nip'               => $validated['nip'],
-            'no_hp'             => $validated['noHp'],
-            'unit_kerja'        => $validated['unit_kerja'] ?? null,
-            'is_first_login'    => true,
-            'temp_password'     => $validated['password'], // Simpan temporary untuk debugging
+            'name'           => $validated['nama'],
+            'email'          => $emailForAccount,
+            'password'       => Hash::make($validated['password']),
+            'role'           => 'muzakki',
+            'nip'            => $validated['nip'],
+            'no_hp'          => $validated['noHp'],
+            'unit_kerja'     => $validated['unit_kerja'] ?? null,
+            'is_first_login' => true,
+            'temp_password'  => null,
         ]);
 
-        // Kirim WhatsApp via Baileys service
         $this->sendWhatsAppCredentials(
             $validated['noHp'],
             $validated['nama'],
@@ -65,7 +67,7 @@ class MuzakkiAccountController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'Akun muzakki berhasil dibuat. Credentials telah dikirim via WhatsApp.',
+            'message' => 'Akun muzakki berhasil dibuat. Kredensial telah dikirim via WhatsApp.',
             'user'    => [
                 'id'    => $user->id,
                 'name'  => $user->name,
@@ -78,7 +80,6 @@ class MuzakkiAccountController extends Controller
 
     /**
      * POST /api/muzakki/login
-     * Login untuk muzakki dengan email/noHp dan password
      */
     public function login(Request $request)
     {
@@ -87,7 +88,6 @@ class MuzakkiAccountController extends Controller
             'password' => 'required|string',
         ]);
 
-        // Cari user berdasarkan email atau no_hp (tanpa filter role dulu)
         $user = User::where('email', $request->email)
             ->orWhere('no_hp', $request->email)
             ->first();
@@ -99,7 +99,6 @@ class MuzakkiAccountController extends Controller
             ], 401);
         }
 
-        // Validasi role: hanya muzakki yang bisa login di halaman ini
         if ($user->role !== 'muzakki') {
             return response()->json([
                 'success' => false,
@@ -107,13 +106,9 @@ class MuzakkiAccountController extends Controller
             ], 403);
         }
 
-        // Hapus token lama
         $user->tokens()->delete();
-
-        // Buat token baru
         $token = $user->createToken('muzakki-token')->plainTextToken;
 
-        // Ambil data muzakki lengkap dari tabel muzakki
         $muzakki = $this->findMuzakkiForUser($user);
 
         return response()->json([
@@ -126,24 +121,29 @@ class MuzakkiAccountController extends Controller
                 'nip'            => $user->nip,
                 'no_hp'          => $user->no_hp,
                 'role'           => $user->role,
-                'is_first_login' => $user->is_first_login ?? false,
+                'is_first_login' => (bool) ($user->is_first_login ?? false),
                 'unit_kerja'     => $user->unit_kerja,
             ],
             'muzakki' => $muzakki ? [
+                'id'                => $muzakki->id,
                 'nama'              => $muzakki->nama,
+                'nik'               => $muzakki->nik,
+                'nip'               => $muzakki->nip,
                 'unit_kerja'        => $muzakki->unit_kerja,
-                'kategori'          => $muzakki->kategori,
+                'kategori'          => $muzakki->kategori_label,
+                'pekerjaan'         => $muzakki->pekerjaan,
+                'alamat_lengkap'    => $muzakki->alamat_lengkap,
                 'jenis_zakat'       => $muzakki->jenis_zakat,
                 'nominal'           => $muzakki->nominal,
                 'frekuensi'         => $muzakki->frekuensi,
                 'kesepakatan_zakat' => $muzakki->kesepakatan_zakat,
+                'metode_pembayaran' => $muzakki->metode_pembayaran,
             ] : null,
         ]);
     }
 
     /**
      * POST /api/muzakki/set-password
-     * Set password baru saat first login
      */
     public function setPassword(Request $request)
     {
@@ -167,74 +167,115 @@ class MuzakkiAccountController extends Controller
     }
 
     /**
-     * Kirim credentials via WhatsApp menggunakan Baileys service
+     * PUT /api/muzakki/password
+     * Ubah password dari halaman pengaturan muzakki (verifikasi password lama).
      */
-    private function sendWhatsAppCredentials($phone, $nama, $email, $password)
+    public function updatePassword(Request $request)
     {
-        try {
-            $whatsappServiceUrl = rtrim(env('WHATSAPP_SERVICE_URL', 'http://localhost:3001'), '/');
+        $user = $request->user();
 
-            $frontendUrl = rtrim((string) (env('FRONTEND_URL') ?: env('APP_URL', 'https://upz.unsil.ac.id')), '/');
-            if (str_contains($frontendUrl, 'backend') || str_contains($frontendUrl, ':8000')) {
-                $frontendUrl = 'https://upz-zakat-unsil.vercel.app';
-            }
-            $loginUrl = "{$frontendUrl}/masuk-muzakki";
+        $validated = $request->validate([
+            'current_password'          => 'required|string',
+            'new_password'              => 'required|string|min:6|confirmed',
+            'new_password_confirmation' => 'required|string',
+        ]);
 
-            $message = "🔐 *Akun UPZ Zakat UNSIL Anda*\n\n"
-                . "Assalamu'alaikum *{$nama}*,\n\n"
-                . "Akun muzakki Anda telah berhasil dibuat!\n\n"
-                . "📧 Email/No HP: *{$email}*\n"
-                . "🔑 Password: *{$password}*\n\n"
-                . "Silakan login di:\n"
-                . "{$loginUrl}\n\n"
-                . "⚠️ *Penting:* Segera ganti password Anda setelah login pertama kali untuk keamanan akun.\n\n"
-                . "_Pesan otomatis dari UPZ Zakat Universitas Siliwangi_";
-
-            Log::info("Attempting to send WhatsApp to {$phone}", [
-                'url' => $whatsappServiceUrl,
-                'phone' => $phone,
-                'nama' => $nama
-            ]);
-
-            $response = Http::timeout(10)->post("{$whatsappServiceUrl}/send", [
-                'phone'   => $phone,
-                'message' => $message,
-            ]);
-
-            Log::info("WhatsApp API Response", [
-                'status' => $response->status(),
-                'body' => $response->body()
-            ]);
-
-            if ($response->successful()) {
-                Log::info("WhatsApp credentials sent successfully to {$phone}");
-                return true;
-            } else {
-                Log::error("Failed to send WhatsApp to {$phone}", [
-                    'status' => $response->status(),
-                    'body' => $response->body()
-                ]);
-                return false;
-            }
-        } catch (\Exception $e) {
-            Log::error("WhatsApp service error: " . $e->getMessage(), [
-                'phone' => $phone,
-                'exception' => get_class($e),
-                'trace' => $e->getTraceAsString()
-            ]);
-            return false;
+        if (!Hash::check($validated['current_password'], $user->password)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Password lama tidak sesuai.',
+            ], 422);
         }
+
+        $user->update([
+            'password'       => Hash::make($validated['new_password']),
+            'is_first_login' => false,
+            'temp_password'  => null,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Password berhasil diubah.',
+        ]);
+    }
+
+    /**
+     * GET /api/muzakki/profile
+     */
+    public function profile(Request $request)
+    {
+        $user = $request->user();
+        $muzakki = $this->findMuzakkiForUser($user);
+
+        return response()->json([
+            'success' => true,
+            'user'    => [
+                'id'         => $user->id,
+                'name'       => $user->name,
+                'email'      => $user->email,
+                'nip'        => $user->nip,
+                'no_hp'      => $user->no_hp,
+                'unit_kerja' => $user->unit_kerja,
+                'role'       => $user->role,
+            ],
+            'muzakki' => $muzakki,
+        ]);
+    }
+
+    /**
+     * PUT /api/muzakki/profile
+     */
+    public function updateProfile(Request $request)
+    {
+        $user = $request->user();
+        $muzakki = $this->findMuzakkiForUser($user);
+
+        $validated = $request->validate([
+            'name'           => 'required|string|max:150',
+            'email'          => ['required', 'email', 'max:100', Rule::unique('users', 'email')->ignore($user->id)],
+            'no_hp'          => 'nullable|string|max:25',
+            'alamat_lengkap' => 'nullable|string|max:500',
+            'pekerjaan'      => 'nullable|string|max:100',
+        ]);
+
+        $user->update([
+            'name'  => $validated['name'],
+            'email' => $validated['email'],
+            'no_hp' => $validated['no_hp'] ?? $user->no_hp,
+        ]);
+
+        if ($muzakki) {
+            $muzakki->update([
+                'nama'           => $validated['name'],
+                'email'          => $validated['email'],
+                'no_hp'          => $validated['no_hp'] ?? $muzakki->no_hp,
+                'alamat_lengkap' => $validated['alamat_lengkap'] ?? $muzakki->alamat_lengkap,
+                'pekerjaan'      => $validated['pekerjaan'] ?? $muzakki->pekerjaan,
+            ]);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Profil muzakki berhasil diperbarui.',
+            'user'    => [
+                'id'         => $user->id,
+                'name'       => $user->name,
+                'email'      => $user->email,
+                'nip'        => $user->nip,
+                'no_hp'      => $user->no_hp,
+                'unit_kerja' => $user->unit_kerja,
+                'role'       => $user->role,
+            ],
+            'muzakki' => $muzakki?->fresh(),
+        ]);
     }
 
     /**
      * GET /api/muzakki/dashboard
-     * Mengambil data dashboard muzakki yang sedang login
      */
     public function dashboard(Request $request)
     {
         $user = $request->user();
-
-        // Ambil data muzakki dari tabel muzakki
         $muzakki = $this->findMuzakkiForUser($user);
 
         if (!$muzakki) {
@@ -244,80 +285,192 @@ class MuzakkiAccountController extends Controller
             ], 404);
         }
 
-        // Ambil transaksi pengumpulan (zakat yang dibayar muzakki ini)
         $transaksi = Transaksi::where('muzakki_id', $muzakki->id)
-            ->where('jenis', 'pengumpulan')
-            ->orderBy('created_at', 'desc')
+            ->where('jenis', 'masuk')
+            ->orderByDesc('created_at')
             ->get();
 
-        // Hitung statistik tahun ini
-        $currentYear = date('Y');
-        $transaksiTahunIni = $transaksi->filter(function ($t) use ($currentYear) {
-            return $t->tahun == $currentYear || date('Y', strtotime($t->created_at)) == $currentYear;
+        $currentYear = (int) date('Y');
+        $transaksiTahunIniVerified = $transaksi->filter(function ($t) use ($currentYear) {
+            $tahunTrx = (int) ($t->tahun ?: date('Y', strtotime($t->created_at)));
+            return $tahunTrx === $currentYear && ($t->status ?? 'terverifikasi') === 'terverifikasi';
         });
 
-        $totalZakatTahunIni = $transaksiTahunIni->sum('nominal');
-        $jumlahPembayaran = $transaksiTahunIni->count();
-
-        // Hitung rata-rata bulanan (jika ada pembayaran)
-        $zakatBulanan = $jumlahPembayaran > 0 
-            ? round($totalZakatTahunIni / $jumlahPembayaran) 
-            : 0;
+        $totalZakatTahunIni = (int) $transaksiTahunIniVerified->sum('nominal');
+        $jumlahPembayaran = $transaksiTahunIniVerified->count();
+        $zakatBulanan = $jumlahPembayaran > 0
+            ? (int) round($totalZakatTahunIni / $jumlahPembayaran)
+            : (int) ($muzakki->nominal ?? 0);
 
         return response()->json([
             'success' => true,
             'data' => [
                 'user' => [
-                    'id' => $user->id,
-                    'name' => $user->name,
-                    'email' => $user->email,
-                    'nip' => $user->nip,
-                    'no_hp' => $user->no_hp,
-                    'role' => $user->role,
+                    'id'         => $user->id,
+                    'name'       => $user->name,
+                    'email'      => $user->email,
+                    'nip'        => $user->nip,
+                    'no_hp'      => $user->no_hp,
+                    'role'       => $user->role,
                     'unit_kerja' => $user->unit_kerja,
                 ],
                 'muzakki' => [
-                    'id' => $muzakki->id,
-                    'nama' => $muzakki->nama,
-                    'nik' => $muzakki->nik,
-                    'nip' => $muzakki->nip,
-                    'jenis_kelamin' => $muzakki->jenis_kelamin,
-                    'email' => $muzakki->email,
-                    'no_hp' => $muzakki->no_hp,
-                    'kategori' => $muzakki->kategori,
-                    'unit_kerja' => $muzakki->unit_kerja,
-                    'pekerjaan' => $muzakki->pekerjaan,
-                    'alamat_lengkap' => $muzakki->alamat_lengkap,
+                    'id'                => $muzakki->id,
+                    'nama'              => $muzakki->nama,
+                    'nik'               => $muzakki->nik,
+                    'nip'               => $muzakki->nip,
+                    'jenis_kelamin'     => $muzakki->jenis_kelamin,
+                    'email'             => $muzakki->email,
+                    'no_hp'             => $muzakki->no_hp,
+                    'kategori'          => $muzakki->kategori_label,
+                    'unit_kerja'        => $muzakki->unit_kerja,
+                    'pekerjaan'         => $muzakki->pekerjaan,
+                    'alamat_lengkap'    => $muzakki->alamat_lengkap,
+                    'jenis_zakat'       => $muzakki->jenis_zakat,
+                    'frekuensi'         => $muzakki->frekuensi,
+                    'nominal'           => $muzakki->nominal,
+                    'kesepakatan_zakat' => $muzakki->kesepakatan_zakat,
+                    'metode_pembayaran' => $muzakki->metode_pembayaran,
                 ],
                 'stats' => [
                     'total_zakat_tahun_ini' => $totalZakatTahunIni,
-                    'jumlah_pembayaran' => $jumlahPembayaran,
-                    'zakat_bulanan' => $zakatBulanan,
-                    'tahun' => $currentYear,
+                    'jumlah_pembayaran'     => $jumlahPembayaran,
+                    'zakat_bulanan'         => $zakatBulanan,
+                    'tahun'                 => $currentYear,
                 ],
-                'transaksi' => $transaksi->take(10)->map(function ($t) {
-                    return [
-                        'id' => $t->id,
-                        'kode' => $t->kode,
-                        'tanggal' => $t->created_at->format('d M Y'),
-                        'jenis_zakat' => $t->kategori ?? 'Zakat Penghasilan',
-                        'periode' => $t->bulan && $t->tahun 
-                            ? date('F Y', mktime(0, 0, 0, $t->bulan, 1, $t->tahun))
-                            : $t->created_at->format('F Y'),
-                        'nominal' => $t->nominal,
-                        'metode' => $t->metode ?? 'Transfer Bank',
-                        'status' => 'Lunas',
-                        'deskripsi' => $t->deskripsi,
-                    ];
-                }),
+                'transaksi' => $transaksi->take(10)->map(fn ($t) => $this->formatTransaksi($t))->values(),
             ],
         ]);
     }
 
     /**
-     * Cari profil muzakki berdasarkan user yang login
+     * GET /api/muzakki/transaksi
+     * Riwayat lengkap & ringkasan laporan zakat untuk muzakki yang login.
      */
-    private function findMuzakkiForUser(User $user)
+    public function transaksiList(Request $request)
+    {
+        $user = $request->user();
+        $muzakki = $this->findMuzakkiForUser($user);
+
+        if (!$muzakki) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Data muzakki tidak ditemukan.',
+            ], 404);
+        }
+
+        $tahun = $request->query('tahun');
+        $bulan = $request->query('bulan');
+
+        $query = Transaksi::where('muzakki_id', $muzakki->id)
+            ->where('jenis', 'masuk')
+            ->when($tahun && $tahun !== 'all', fn ($q) => $q->where('tahun', (int) $tahun))
+            ->when($bulan && $bulan !== 'all' && (int) $bulan > 0, fn ($q) => $q->where('bulan', (int) $bulan))
+            ->orderByDesc('created_at');
+
+        $rows = $query->get();
+        $verified = $rows->where('status', 'terverifikasi');
+
+        $perJenis = $verified->groupBy('kategori')->map(fn ($group, $kat) => [
+            'jenis'  => $kat,
+            'total'  => (int) $group->sum('nominal'),
+            'jumlah' => $group->count(),
+        ])->values();
+
+        $namaBulan = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+        $perBulan = collect(range(1, 12))->map(function ($b) use ($verified, $namaBulan) {
+            return [
+                'bulan'   => $namaBulan[$b - 1],
+                'nominal' => (int) $verified->where('bulan', $b)->sum('nominal'),
+            ];
+        })->values();
+
+        return response()->json([
+            'success' => true,
+            'data'    => $rows->map(fn ($t) => $this->formatTransaksi($t))->values(),
+            'summary' => [
+                'total_zakat'      => (int) $verified->sum('nominal'),
+                'total_transaksi'  => $verified->count(),
+                'per_jenis'        => $perJenis,
+                'per_bulan'        => $perBulan,
+            ],
+        ]);
+    }
+
+    /**
+     * POST /api/muzakki/bayar
+     * Pencatatan penunaian zakat dari Portal Muzakki (status menunggu_verifikasi).
+     */
+    public function bayarZakat(Request $request)
+    {
+        $user = $request->user();
+        $muzakki = $this->findMuzakkiForUser($user);
+
+        if (!$muzakki) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Data muzakki tidak ditemukan.',
+            ], 404);
+        }
+
+        $validated = $request->validate([
+            'kategori'   => 'required|string|max:100',
+            'nominal'    => 'required|integer|min:10000',
+            'metode'     => 'required|string|max:50',
+            'keterangan' => 'nullable|string|max:255',
+        ]);
+
+        $now = now();
+        $transaksi = Transaksi::create([
+            'kode'       => 'DON-' . strtoupper(Str::random(6)),
+            'jenis'      => 'masuk',
+            'kategori'   => $validated['kategori'],
+            'deskripsi'  => $validated['keterangan'] ?: ('Penunaian ' . $validated['kategori'] . ' oleh ' . $muzakki->nama),
+            'nominal'    => (int) $validated['nominal'],
+            'metode'     => $validated['metode'],
+            'status'     => 'menunggu_verifikasi',
+            'tahun'      => $now->year,
+            'bulan'      => $now->month,
+            'muzakki_id' => $muzakki->id,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Permohonan pembayaran zakat berhasil dicatat dan menunggu verifikasi admin UPZ.',
+            'data'    => $this->formatTransaksi($transaksi),
+        ], 201);
+    }
+
+    private function formatTransaksi(Transaksi $t): array
+    {
+        $statusCode = $t->status ?? 'terverifikasi';
+        $statusLabel = match ($statusCode) {
+            'menunggu_verifikasi' => 'Proses',
+            'ditolak'             => 'Ditolak',
+            default               => 'Lunas',
+        };
+
+        return [
+            'id'          => $t->id,
+            'kode'        => $t->kode,
+            'tanggal'     => $t->created_at?->format('d M Y') ?? '-',
+            'created_at'  => $t->created_at?->toISOString(),
+            'jenis_zakat' => $t->kategori ?? 'Zakat Penghasilan',
+            'periode'     => ($t->bulan && $t->tahun)
+                ? date('F Y', mktime(0, 0, 0, $t->bulan, 1, $t->tahun))
+                : ($t->created_at?->format('F Y') ?? '-'),
+            'nominal'     => (int) $t->nominal,
+            'metode'      => $t->metode ?? 'Transfer Bank',
+            'status'      => $statusLabel,
+            'status_code' => $statusCode,
+            'deskripsi'   => $t->deskripsi,
+        ];
+    }
+
+    /**
+     * Cari profil muzakki berdasarkan user yang login.
+     */
+    private function findMuzakkiForUser(User $user): ?Muzakki
     {
         return Muzakki::where(function ($query) use ($user) {
             $hasCondition = false;

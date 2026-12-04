@@ -1,0 +1,30 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::table('transaksi', function (Blueprint $table) {
+            if (!Schema::hasColumn('transaksi', 'status')) {
+                $table->string('status', 30)->default('terverifikasi')->after('metode');
+                $table->index('status');
+                $table->index(['jenis', 'status', 'tahun']);
+            }
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::table('transaksi', function (Blueprint $table) {
+            if (Schema::hasColumn('transaksi', 'status')) {
+                $table->dropIndex(['status']);
+                $table->dropIndex(['jenis', 'status', 'tahun']);
+                $table->dropColumn('status');
+            }
+        });
+    }
+};

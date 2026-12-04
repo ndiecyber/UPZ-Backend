@@ -22,10 +22,16 @@ Route::get('/login', function () {
  * Route untuk melayani file storage secara langsung
  * (berguna di platform seperti Render/cPanel tanpa symbolic link publik)
  */
-Route::get('/storage/{folder}/{file}', function ($folder, $file) {
-    $path = storage_path('app/public/' . $folder . '/' . $file);
-    if (!file_exists($path)) {
+Route::get('/storage/{folder}/{file}', function (string $folder, string $file) {
+    $baseDir = realpath(storage_path('app/public'));
+    if ($baseDir === false) {
         abort(404);
     }
-    return response()->file($path);
-})->where('file', '.*');
+
+    $realPath = realpath($baseDir . DIRECTORY_SEPARATOR . $folder . DIRECTORY_SEPARATOR . $file);
+    if ($realPath === false || !str_starts_with($realPath, $baseDir . DIRECTORY_SEPARATOR) || !is_file($realPath)) {
+        abort(404);
+    }
+
+    return response()->file($realPath);
+})->where('folder', '[A-Za-z0-9_-]+')->where('file', '.*');

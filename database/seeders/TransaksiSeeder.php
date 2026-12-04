@@ -33,19 +33,22 @@ class TransaksiSeeder extends Seeder
             $metode = $metodes[array_rand($metodes)];
             $program = rand(0, 1) ? $programs->where('tahun', 2026)->random() : null;
 
-            Transaksi::create([
-                'kode'        => 'TRX-MASUK-' . str_pad($count, 4, '0', STR_PAD_LEFT),
-                'jenis'       => 'masuk',
-                'kategori'    => $kategori,
-                'deskripsi'   => 'Penerimaan ' . $kategori . ' dari ' . $muzakki->nama . ($program ? ' untuk ' . $program->nama : ''),
-                'nominal'     => $nominal,
-                'metode'      => $metode,
-                'tahun'       => 2026,
-                'bulan'       => rand(1, 8),
-                'muzakki_id'  => $muzakki->id,
-                'program_id'  => $program?->id,
-                'created_at'  => now()->subDays(rand(1, 60)),
-            ]);
+            Transaksi::updateOrCreate(
+                ['kode' => 'TRX-MASUK-' . str_pad($count, 4, '0', STR_PAD_LEFT)],
+                [
+                    'jenis'       => 'masuk',
+                    'kategori'    => $kategori,
+                    'deskripsi'   => 'Penerimaan ' . $kategori . ' dari ' . $muzakki->nama . ($program ? ' untuk ' . $program->nama : ''),
+                    'nominal'     => $nominal,
+                    'metode'      => $metode,
+                    'status'      => 'terverifikasi',
+                    'tahun'       => 2026,
+                    'bulan'       => rand(1, 8),
+                    'muzakki_id'  => $muzakki->id,
+                    'program_id'  => $program?->id,
+                    'created_at'  => now()->subDays(rand(1, 60)),
+                ]
+            );
         }
 
         // 2. Transaksi Penyaluran (Penyaluran ke Mustahik untuk Program)
@@ -58,19 +61,22 @@ class TransaksiSeeder extends Seeder
                 $keluarCount++;
                 $nominalSalur = rand(10, 50) * 100000; // 1jt - 5jt
 
-                Transaksi::create([
-                    'kode'        => 'TRX-KELUAR-' . str_pad($keluarCount, 4, '0', STR_PAD_LEFT),
-                    'jenis'       => 'keluar',
-                    'kategori'    => 'Penyaluran Program',
-                    'deskripsi'   => 'Penyaluran ' . $prg->nama . ' kepada ' . $mst->nama . ' (' . $mst->kategori . ')',
-                    'nominal'     => $nominalSalur,
-                    'metode'      => 'Transfer Bank',
-                    'tahun'       => 2026,
-                    'bulan'       => rand(1, 8),
-                    'mustahik_id' => $mst->id,
-                    'program_id'  => $prg->id,
-                    'created_at'  => now()->subDays(rand(1, 45)),
-                ]);
+                Transaksi::updateOrCreate(
+                    ['kode' => 'TRX-KELUAR-' . str_pad($keluarCount, 4, '0', STR_PAD_LEFT)],
+                    [
+                        'jenis'       => 'keluar',
+                        'kategori'    => 'Penyaluran Program',
+                        'deskripsi'   => 'Penyaluran ' . $prg->nama . ' kepada ' . $mst->nama . ' (' . $mst->kategori . ')',
+                        'nominal'     => $nominalSalur,
+                        'metode'      => 'Transfer Bank',
+                        'status'      => 'terverifikasi',
+                        'tahun'       => 2026,
+                        'bulan'       => rand(1, 8),
+                        'mustahik_id' => $mst->id,
+                        'program_id'  => $prg->id,
+                        'created_at'  => now()->subDays(rand(1, 45)),
+                    ]
+                );
             }
         }
     }

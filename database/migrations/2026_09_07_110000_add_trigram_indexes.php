@@ -8,6 +8,11 @@ return new class extends Migration
 {
     public function up(): void
     {
+        // Trigram GIN indexes are PostgreSQL-specific; skip cleanly on SQLite/MySQL (e.g. PHPUnit)
+        if (DB::getDriverName() !== 'pgsql') {
+            return;
+        }
+
         // Enable pg_trgm extension if not already enabled
         DB::statement('CREATE EXTENSION IF NOT EXISTS pg_trgm');
 
@@ -44,6 +49,10 @@ return new class extends Migration
 
     public function down(): void
     {
+        if (DB::getDriverName() !== 'pgsql') {
+            return;
+        }
+
         DB::statement('DROP INDEX IF EXISTS muzakki_nama_trgm_idx');
         DB::statement('DROP INDEX IF EXISTS muzakki_nik_trgm_idx');
         DB::statement('DROP INDEX IF EXISTS muzakki_nip_trgm_idx');

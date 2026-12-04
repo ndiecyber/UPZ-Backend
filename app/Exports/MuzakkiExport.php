@@ -10,13 +10,17 @@ use Maatwebsite\Excel\Concerns\WithTitle;
 use Maatwebsite\Excel\Concerns\WithStyles;
 use Maatwebsite\Excel\Concerns\WithColumnWidths;
 use Maatwebsite\Excel\Concerns\WithColumnFormatting;
+use Maatwebsite\Excel\Concerns\WithCustomValueBinder;
+use PhpOffice\PhpSpreadsheet\Cell\Cell;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\Cell\DefaultValueBinder;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
 
-class MuzakkiExport implements FromCollection, WithHeadings, WithMapping, WithTitle, WithStyles, WithColumnWidths, WithColumnFormatting
+class MuzakkiExport extends DefaultValueBinder implements FromCollection, WithHeadings, WithMapping, WithTitle, WithStyles, WithColumnWidths, WithColumnFormatting, WithCustomValueBinder
 {
     protected $search;
     protected $kategori;
@@ -39,16 +43,17 @@ class MuzakkiExport implements FromCollection, WithHeadings, WithMapping, WithTi
 
         // Apply search filter
         if ($this->search) {
-            $query->where(function ($q) {
+            $like = Muzakki::likeOperator();
+            $query->where(function ($q) use ($like) {
                 $search = $this->search;
-                $q->where('nama', 'ilike', "%{$search}%")
-                  ->orWhere('nik', 'ilike', "%{$search}%")
-                  ->orWhere('nip', 'ilike', "%{$search}%")
-                  ->orWhere('email', 'ilike', "%{$search}%")
-                  ->orWhere('no_hp', 'ilike', "%{$search}%")
-                  ->orWhere('unit_kerja', 'ilike', "%{$search}%")
-                  ->orWhere('pekerjaan', 'ilike', "%{$search}%")
-                  ->orWhere('kategori', 'ilike', "%{$search}%");
+                $q->where('nama', $like, "%{$search}%")
+                  ->orWhere('nik', $like, "%{$search}%")
+                  ->orWhere('nip', $like, "%{$search}%")
+                  ->orWhere('email', $like, "%{$search}%")
+                  ->orWhere('no_hp', $like, "%{$search}%")
+                  ->orWhere('unit_kerja', $like, "%{$search}%")
+                  ->orWhere('pekerjaan', $like, "%{$search}%")
+                  ->orWhere('kategori', $like, "%{$search}%");
             });
         }
 
@@ -65,25 +70,8 @@ class MuzakkiExport implements FromCollection, WithHeadings, WithMapping, WithTi
         $allMuzakki = $query->get();
 
         // Pisahkan Dosen/Staff dan Umum
-        $dosenStaf = $allMuzakki->filter(function ($m) {
-            return (!empty($m->kategori) && (
-                    stripos($m->kategori, 'Dosen') !== false || 
-                    stripos($m->kategori, 'Staf') !== false || 
-                    stripos($m->kategori, 'Civitas') !== false ||
-                    stripos($m->kategori, 'UNSIL') !== false
-                ))
-                || (empty($m->kategori) && (
-                    (!empty($m->unit_kerja) && !in_array($m->unit_kerja, ['Masyarakat Umum', 'Umum', '', null]))
-                    || !empty($m->nip)
-                ));
-        })->sortBy('nama');
-
-        $umum = $allMuzakki->filter(function ($m) {
-            return (!empty($m->kategori) && stripos($m->kategori, 'Umum') !== false)
-                || (empty($m->kategori) && empty($m->nip) && (
-                    empty($m->unit_kerja) || in_array($m->unit_kerja, ['Masyarakat Umum', 'Umum', ''])
-                ));
-        })->sortBy('nama');
+        $dosenStaf = $allMuzakki->filter(fn ($m) => $m->isUnsilKategori())->sortBy('nama');
+        $umum = $allMuzakki->filter(fn ($m) => !$m->isUnsilKategori())->sortBy('nama');
 
         // Gabungkan: Dosen/Staff dulu, lalu Umum
         return $dosenStaf->concat($umum)->values();
@@ -123,19 +111,7 @@ class MuzakkiExport implements FromCollection, WithHeadings, WithMapping, WithTi
      */
     public function map($muzakki): array
     {
-        // Determine kategori
-        $isUnsil = (!empty($muzakki->kategori) && (
-                stripos($muzakki->kategori, 'Dosen') !== false || 
-                stripos($muzakki->kategori, 'Staf') !== false || 
-                stripos($muzakki->kategori, 'Civitas') !== false ||
-                stripos($muzakki->kategori, 'UNSIL') !== false
-            ))
-            || (empty($muzakki->kategori) && (
-                (!empty($muzakki->unit_kerja) && !in_array($muzakki->unit_kerja, ['Masyarakat Umum', 'Umum', '']))
-                || !empty($muzakki->nip)
-            ));
-
-        $kategoriLabel = $isUnsil ? 'Dosen & Staf UNSIL' : 'Muzakki Umum';
+        $kategoriLabel = $muzakki->isUnsilKategori() ? 'Dosen & Staf UNSIL' : 'Muzakki Umum';
 
         // Format tanggal daftar
         $tanggalDaftar = $muzakki->created_at 
@@ -180,11 +156,21 @@ class MuzakkiExport implements FromCollection, WithHeadings, WithMapping, WithTi
     public function columnFormats(): array
     {
         return [
-            'D' => '0',                                // NIK — number tanpa desimal
-            'E' => '0',                                // NIP — number tanpa desimal
+            'D' => NumberFormat::FORMAT_TEXT,           // NIK sebagai teks agar 16 digit tidak terpotong
+            'E' => NumberFormat::FORMAT_TEXT,           // NIP sebagai teks agar 18 digit tidak terpotong
             'M' => NumberFormat::FORMAT_TEXT,           // No. HP / WA
             'P' => '#,##0',                            // Nominal (Rp) — angka lengkap dengan separator
         ];
+    }
+
+    public function bindValue(Cell $cell, $value): bool
+    {
+        if (in_array($cell->getColumn(), ['D', 'E', 'M'], true)) {
+            $cell->setValueExplicit((string) ($value ?? ''), DataType::TYPE_STRING);
+            return true;
+        }
+
+        return parent::bindValue($cell, $value);
     }
 
     /**
