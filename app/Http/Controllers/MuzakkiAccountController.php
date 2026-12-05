@@ -244,11 +244,37 @@ class MuzakkiAccountController extends Controller
             'name'           => 'required|string|max:150',
             'email'          => ['required', 'email', 'max:100', Rule::unique('users', 'email')->ignore($user->id)],
             'no_hp'          => 'nullable|string|max:25',
+            'nik'            => ['nullable', 'string', 'regex:/^\d{16}$/'],
             'alamat_lengkap' => 'nullable|string|max:500',
             'pekerjaan'      => 'nullable|string|max:100',
+        ], [
+            'nik.regex' => 'NIK harus terdiri dari 16 digit angka.',
         ]);
 
-        DB::transaction(function () use ($user, $muzakki, $validated) {
+        $hasNikInput = array_key_exists('nik', $validated);
+        $cleanNik = $hasNikInput && !empty($validated['nik'])
+            ? preg_replace('/\D/', '', (string) $validated['nik'])
+            : null;
+
+        if ($muzakki && $hasNikInput && $cleanNik !== null) {
+            $dupNik = Muzakki::where('tipe_muzakki', 'terdaftar')
+                ->where('id', '!=', $muzakki->id)
+                ->whereNotNull('nik')
+                ->get(['id', 'nik'])
+                ->first(fn ($m) => preg_replace('/\D/', '', (string) $m->nik) === $cleanNik);
+
+            if ($dupNik) {
+                return response()->json([
+                    'success' => false,
+                    'message' => "NIK {$cleanNik} sudah terdaftar pada muzakki lain.",
+                    'errors'  => [
+                        'nik' => ["NIK {$cleanNik} sudah terdaftar pada muzakki lain."],
+                    ],
+                ], 422);
+            }
+        }
+
+        DB::transaction(function () use ($user, $muzakki, $validated, $hasNikInput, $cleanNik) {
             $user->update([
                 'name'  => $validated['name'],
                 'email' => $validated['email'],
@@ -256,13 +282,19 @@ class MuzakkiAccountController extends Controller
             ]);
 
             if ($muzakki) {
-                $muzakki->update([
+                $muzakkiPayload = [
                     'nama'           => $validated['name'],
                     'email'          => $validated['email'],
                     'no_hp'          => $validated['no_hp'] ?? $muzakki->no_hp,
                     'alamat_lengkap' => $validated['alamat_lengkap'] ?? $muzakki->alamat_lengkap,
                     'pekerjaan'      => $validated['pekerjaan'] ?? $muzakki->pekerjaan,
-                ]);
+                ];
+
+                if ($hasNikInput) {
+                    $muzakkiPayload['nik'] = $cleanNik;
+                }
+
+                $muzakki->update($muzakkiPayload);
             }
         });
 

@@ -222,4 +222,83 @@ class MuzakkiPrivacyAndRegistrationTest extends TestCase
             ->assertJsonPath('data.stats.total_zakat_tahun_ini', 500000)
             ->assertJsonPath('data.stats.jumlah_pembayaran', 1);
     }
+
+    public function test_dosen_staf_can_register_without_nik_and_update_nik_via_profile(): void
+    {
+        Http::fake();
+
+        // 1. Daftar Dosen/Staf tanpa NIK (nullable karena sudah ada NIP)
+        $registerRes = $this->postJson('/api/public/muzakki/register', [
+            'nama'              => 'Dr. Hendra Wijaya',
+            'nip'               => '198204102009121002',
+            'nik'               => null,
+            'kategori'          => 'Dosen & Staf UNSIL',
+            'unit_kerja'        => 'Fakultas Teknik · Informatika',
+            'pekerjaan'         => 'Dosen',
+            'jenis_kelamin'     => 'Laki-laki',
+            'alamat_lengkap'    => 'Jl. Siliwangi No. 24, Tasikmalaya',
+            'email'             => 'hendra@unsil.ac.id',
+            'no_hp'             => '081277778888',
+            'jenis_zakat'       => 'Zakat Penghasilan',
+            'frekuensi'         => 'bulanan',
+            'nominal'           => 250000,
+            'metode_pembayaran' => 'Potong Gaji',
+        ]);
+
+        $registerRes->assertStatus(201)
+            ->assertJsonPath('data.nip', '198204102009121002')
+            ->assertJsonPath('data.nik', null);
+
+        $muzakki = Muzakki::where('nip', '198204102009121002')->firstOrFail();
+        $this->assertNull($muzakki->nik);
+
+        $user = User::where('nip', '198204102009121002')->firstOrFail();
+        Sanctum::actingAs($user);
+
+        // 2. Tolak NIK yang bukan 16 digit saat edit profil
+        $this->putJson('/api/muzakki/profile', [
+            'name'  => 'Dr. Hendra Wijaya',
+            'email' => 'hendra@unsil.ac.id',
+            'no_hp' => '081277778888',
+            'nik'   => '12345',
+        ])->assertStatus(422)
+            ->assertJsonValidationErrors(['nik']);
+
+        // 3. Lengkapi NIK 16 digit via edit profil -> sukses tersimpan
+        $this->putJson('/api/muzakki/profile', [
+            'name'  => 'Dr. Hendra Wijaya',
+            'email' => 'hendra@unsil.ac.id',
+            'no_hp' => '081277778888',
+            'nik'   => '3278041004820001',
+        ])->assertStatus(200)
+            ->assertJsonPath('muzakki.nik', '3278041004820001');
+
+        $this->assertSame('3278041004820001', $muzakki->fresh()->nik);
+
+        // 4. Edit profil tanpa mengirim field nik tetap mempertahankan NIK tersimpan
+        $this->putJson('/api/muzakki/profile', [
+            'name'  => 'Dr. Hendra Wijaya, M.T.',
+            'email' => 'hendra@unsil.ac.id',
+            'no_hp' => '081277778888',
+        ])->assertStatus(200)
+            ->assertJsonPath('muzakki.nik', '3278041004820001');
+
+        // 5. Tolak duplikat NIK milik muzakki lain
+        Muzakki::create([
+            'nama'         => 'Muzakki Lain',
+            'nik'          => '3278999999990009',
+            'email'        => 'lain.nik@unsil.ac.id',
+            'no_hp'        => '081200009999',
+            'kategori'     => 'Muzakki Umum',
+            'tipe_muzakki' => 'terdaftar',
+        ]);
+
+        $this->putJson('/api/muzakki/profile', [
+            'name'  => 'Dr. Hendra Wijaya, M.T.',
+            'email' => 'hendra@unsil.ac.id',
+            'no_hp' => '081277778888',
+            'nik'   => '3278999999990009',
+        ])->assertStatus(422)
+            ->assertJsonPath('errors.nik.0', 'NIK 3278999999990009 sudah terdaftar pada muzakki lain.');
+    }
 }

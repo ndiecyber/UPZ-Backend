@@ -272,7 +272,7 @@ class MuzakkiController extends Controller
         ) {
             $created = Muzakki::create([
                 'nama'              => $validated['nama'],
-                'nik'               => $validated['nik'] ?? null,
+                'nik'               => !empty($validated['nik']) ? preg_replace('/\D/', '', $validated['nik']) : null,
                 'nip'               => $validated['nip'] ?? null,
                 'jenis_kelamin'     => $validated['jenis_kelamin'] ?? null,
                 'tempat_lahir'      => $validated['tempat_lahir'] ?? null,
